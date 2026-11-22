@@ -161,3 +161,14 @@ Deno.test("the video writer's message carries the brief, the angle, the research
   assertStringIncludes(user, "body_2 (empty at this length: no blocks)");
   assertStringIncludes(user, "grab the free checklist in the description");
 });
+
+Deno.test("the video cold read runs on the cold read's model, never the drafter's", async () => {
+  const { COLD_READ_MODEL, DEFAULT_MODEL } = await import("../config.ts");
+  assertEquals(videoColdReadPrompt.model, COLD_READ_MODEL);
+  assert(videoColdReadPrompt.model !== DEFAULT_MODEL);
+});
+
+Deno.test("the standard's organic video section carries the researched rules and none of the unsupported ones", () => {
+  for (const rule of ["first 30 seconds confirm the click", "about 50 characters", "150 to 170 spoken words a minute", "never the narration printed on screen", "Subscribe and comment prompts add nothing measurable", "no fixed interval is supported"]) assertStringIncludes(ORGANIC_VIDEO, rule);
+  assert(!/8.second|goldfish|every 3 to 5 seconds/i.test(ORGANIC_VIDEO));
+});

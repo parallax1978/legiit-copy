@@ -4,6 +4,7 @@
  * read (schemas/review.ts ColdRead), its fields read for a video.
  */
 import type { PromptModule } from "./types.ts";
+import { COLD_READ_MODEL } from "../config.ts";
 import type { ColdReadArgs } from "./cold_read.v7.ts";
 
 export type { ColdReadArgs };
@@ -25,6 +26,8 @@ Return only the JSON the request names.`;
 export const videoColdReadPrompt: PromptModule<ColdReadArgs> = {
   step: "video_cold_read",
   version: 1,
+  // the cold read runs on a different model than the drafter (CLAUDE.md), whatever the published row says
+  model: COLD_READ_MODEL,
   effort: "medium",
   maxTokens: 4000,
   system: SYSTEM,

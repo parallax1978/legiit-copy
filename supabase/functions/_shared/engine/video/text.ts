@@ -15,7 +15,7 @@ export function videoBriefText(v: VideoBrief): string {
     v.audience ? `Who watches: ${v.audience}` : "",
     v.speaker ? `Who is on camera: ${v.speaker}` : "Who is on camera: not given; the script is in the first person and names no one.",
     v.channel ? `The channel: ${v.channel}` : "",
-    `Length: ${LENGTH_LABEL[v.length]}, about ${lo} to ${hi} spoken words at ${WORDS_PER_MINUTE} a minute.`,
+    `Length: ${LENGTH_LABEL[v.length]}, about ${lo} to ${hi} spoken words (${WORDS_PER_MINUTE} to 170 a minute).`,
     v.video_type ? `Kind of video (the user's choice): ${VIDEO_TYPE_LABEL[v.video_type]}` : "",
     v.cta ? `The one ask at the end (the user's words): ${v.cta}` : "The one ask at the end: none given; end on the payoff and one line pointing to the next video on the topic.",
     v.notes ? `The user's notes (their own word; use them): ${v.notes}` : "",
@@ -45,7 +45,7 @@ export function dossierText(d: TopicDossier | null): string {
   if (d.misconceptions.length) out.push(`WHAT THEY GET WRONG:\n${d.misconceptions.map((m) => `- ${m}`).join("\n")}`);
   if (d.field.length) out.push(`WHAT THE VIDEOS AND PAGES ALREADY ON THE TOPIC SAY (never repeat what they all say without adding to it):\n${d.field.map((f) => `- ${f.title}${f.kind !== "other" ? ` (${f.kind})` : ""}: promises ${f.promise}${f.covers ? `; covers ${f.covers}` : ""}${f.misses ? `; leaves out ${f.misses}` : ""}`).join("\n")}`);
   if (d.gaps.length) out.push(`WHERE THIS VIDEO CAN WIN (what viewers ask that the field leaves out):\n${d.gaps.map((g) => `- ${g}`).join("\n")}`);
-  out.push(`Search or browse: ${d.search_intent}.`);
+  out.push(`How viewers find this topic: ${d.search_intent === "search" ? "by searching (write a search video: restate the query, start the first step within about 30 seconds, never withhold the answer)" : d.search_intent === "browse" ? "by browsing (write a browse video: the packaging makes the question, a second question by about 30 seconds, the biggest payoff may come last)" : "both searching and browsing (confirm the query in the first line, then build like a browse video)"}.`);
   return out.join("\n\n");
 }
 

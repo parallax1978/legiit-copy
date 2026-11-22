@@ -25,10 +25,11 @@ export const VIDEO_NEVER = `What sends a script back:
 
 - Anything invented. Every number, name, date, study, quote, story and result comes from the facts you are given and carries its tag, [[L:<id>]], right after it, the id copied character for character. A fact the script needs and the list lacks is written with [[NEEDS SOURCE]] and listed in needs_source. Precision as given.
 - A greeting or a windup before the promise ("Hey guys", "welcome back", "in this video I'm going to show you", "before we get started"), a channel intro, a subscribe ask or a sponsor before the payoff begins.
-- Filler: a line that restates the one before it, a recap in the middle, "as I said", "without further ado", "let's dive in", "let's get into it".
+- Filler: a line that restates the one before it, a recap at the end of a section, "as I said", "without further ado", "let's dive in", "let's get into it", "in conclusion", a long outro, any signal that the end is coming before the payoff.
+- Manufactured drama, a stake or a twist the facts do not hold.
 - A beat with no specific in it (no step, example, demonstration or fact).
 - A promise the packaging makes that the script does not keep, or a payoff that comes after the ask.
-- More than one ask, a hard sell the brief did not ask for, a long goodbye.
+- More than one ask; a subscribe, like or comment ask in place of the one ask; a hard sell the brief did not ask for; a product as the answer to the title's promise; a long goodbye.
 - Em dashes, emojis, hashtags, markdown headings, bold-label-colon bullets, placeholders, stage directions inside spoken lines, notes to the client, an explanation of what you did. What the viewer sees goes in a caption block, never in brackets inside a spoken line.
 - Six words in a row from any example you were shown.
 - The owner's tells below. Two in one script fail it.`;
@@ -36,7 +37,7 @@ export const VIDEO_NEVER = `What sends a script back:
 export const VIDEO_OUTPUT = `Output:
 
 - Return only the JSON the request names. Block ids are "<section_id>-<n>", numbered from 1 within each section. "items" is null except for bullets and numbered blocks; "meta" is null.
-- Spoken lines are "beat" blocks, one short paragraph of speech each; the opening line of the cold open is a "hook" block. What the viewer sees (on-screen text, the screen being shown, a chart, the result) is a "caption" block placed right after the spoken line it supports, written as what appears ("On screen: the Search Console graph, clicks up 40% [[L:<id>]]"). A crosshead marks a chapter in a long video and states what the chapter delivers.
+- Spoken lines are "beat" blocks, one short paragraph of speech each; the opening line of the cold open is a "hook" block. What the viewer sees (the screen being shown, a chart, the result, two or three key words) is a "caption" block placed right after the spoken line it supports, written as what appears ("On screen: the Search Console graph, clicks up 40% [[L:<id>]]"); never the narration printed on screen. A crosshead marks a chapter in a long video and names what the chapter delivers.
 - The packaging part holds a "bullets" block of three titles (the chosen title first) and a "bullets" block of three thumbnail texts, each led by a "label" block ("Titles", "Thumbnail text").
 - Keep each part inside its length band (spoken words, tags excluded). Write the parts in the order the request lists them.`;
 
