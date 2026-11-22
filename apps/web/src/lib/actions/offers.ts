@@ -127,9 +127,13 @@ function setupJson(raw: unknown): J {
 }
 
 /** The page a rewrite started from is kept in the offer's setup (see lib/rewrite-marker.ts); a setup save keeps it. */
-function rewriteMarker(setup: unknown): { rewrite?: J } {
-  const r = setup && typeof setup === "object" ? (setup as Record<string, unknown>).rewrite : null;
-  return r && typeof r === "object" ? { rewrite: r as J } : {};
+function rewriteMarker(setup: unknown): { rewrite?: J; video?: J } {
+  const o = setup && typeof setup === "object" ? (setup as Record<string, unknown>) : {};
+  const out: { rewrite?: J; video?: J } = {};
+  if (o.rewrite && typeof o.rewrite === "object") out.rewrite = o.rewrite as J;
+  // a video's topic record (lib/video.ts) keeps its brief through a setup save too
+  if (o.video && typeof o.video === "object") out.video = o.video as J;
+  return out;
 }
 
 /** Marks an offer as a page being rewritten (the Rewrite page lists these until a piece is written from them). */

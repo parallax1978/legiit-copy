@@ -128,7 +128,7 @@ export async function getDashboardData(workspaceId: string): Promise<DashboardDa
   const monthStart = startOfMonth(new Date()).toISOString();
 
   const [offers, pieces, running, awaiting, inProgress, drafts, readyOffers, anyGeneration] = await Promise.all([
-    supabase.from("offers").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).neq("status", "archived"),
+    supabase.from("offers").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).is("setup->video", null).neq("status", "archived"),
     supabase.from("generations").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).eq("status", "completed").gte("completed_at", monthStart),
     supabase.from("generations").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).in("status", ["queued", "running"]),
     supabase.from("generations").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).eq("status", "needs_input"),
@@ -145,7 +145,7 @@ export async function getDashboardData(workspaceId: string): Promise<DashboardDa
       .eq("workspace_id", workspaceId)
       .order("created_at", { ascending: false })
       .limit(6),
-    supabase.from("offers").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).eq("status", "ready"),
+    supabase.from("offers").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).is("setup->video", null).eq("status", "ready"),
     supabase.from("generations").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId),
   ]);
 

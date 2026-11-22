@@ -85,7 +85,7 @@ export interface OfferOption {
 export async function listOfferOptions(workspaceId: string): Promise<OfferOption[]> {
   const supabase = await createClient();
   const [{ data: offers, error }, { data: research }, { data: variants }] = await Promise.all([
-    supabase.from("offers").select("id, name, status").eq("workspace_id", workspaceId).neq("status", "archived").order("updated_at", { ascending: false }),
+    supabase.from("offers").select("id, name, status").eq("workspace_id", workspaceId).is("setup->video", null).neq("status", "archived").order("updated_at", { ascending: false }),
     supabase.from("offer_research").select("offer_id").eq("workspace_id", workspaceId).eq("active", true),
     supabase.from("offer_variants").select("offer_id").eq("workspace_id", workspaceId).eq("status", "approved"),
   ]);

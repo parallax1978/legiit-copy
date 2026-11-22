@@ -29,6 +29,7 @@ export async function listOffers(workspaceId: string, opts: { includeArchived?: 
     .from("offers")
     .select("id, name, status, updated_at, created_at, offer_claims(count), generations(count)")
     .eq("workspace_id", workspaceId)
+    .is("setup->video", null)
     .order("updated_at", { ascending: false });
   if (!opts.includeArchived) q = q.neq("status", "archived");
   const { data, error } = await q;
@@ -147,7 +148,7 @@ export interface RewriteListItem {
 /** The pages a workspace started rewriting, newest first: read, being read, or written already (with the piece). */
 export async function listRewrites(workspaceId: string, limit = 12): Promise<RewriteListItem[]> {
   const supabase = await createClient();
-  const base = () => supabase.from("offers").select("id, name, status, setup, created_at").eq("workspace_id", workspaceId).neq("status", "archived").order("created_at", { ascending: false }).limit(limit);
+  const base = () => supabase.from("offers").select("id, name, status, setup, created_at").eq("workspace_id", workspaceId).is("setup->video", null).neq("status", "archived").order("created_at", { ascending: false }).limit(limit);
   // the marker names a page started since it existed; a page started before it is known by the name the flow gave the offer
   const [marked, named] = await Promise.all([base().not("setup->rewrite", "is", null), base().or("name.ilike.*page,name.eq.Pasted page")]);
   if (marked.error) throw new Error(marked.error.message);
