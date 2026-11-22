@@ -44,7 +44,15 @@ const CATALOG: Record<FormatId, { name: string; family: FormatFamily; descriptio
   cold_email: { name: "Cold email", family: "email", description: "A first email to someone who has not heard of you." },
   pricing_page: { name: "Pricing page", family: "commerce", description: "Plans, the reframe and the guarantee, side by side." },
   podcast_read: { name: "Podcast host read", family: "audio", description: "A spoken spot for a host to read in their voice." },
+  youtube_video: { name: "YouTube video script", family: "video", description: "An organic video, 5 to 20 minutes, with titles and thumbnail text. No offer needed." },
+  youtube_short: { name: "YouTube Short script", family: "video", description: "An organic Short under a minute. No offer needed." },
 };
+
+/** Organic videos are written from a topic, not an offer: they have their own page (/app/video) and stay out of the offer wizard. */
+export const VIDEO_FORMATS: FormatId[] = ["youtube_video", "youtube_short"];
+export function isVideoFormat(id: string): boolean {
+  return (VIDEO_FORMATS as string[]).includes(id);
+}
 
 export interface FormatCard {
   id: FormatId;
@@ -76,8 +84,9 @@ export function allFormatCards(): FormatCard[] {
   return FORMAT_IDS.map(formatCard);
 }
 
+/** The offer wizard's formats by family: the organic videos have their own page and never take an offer. */
 export function formatCardsByFamily(): { family: FormatFamily; label: string; formats: FormatCard[] }[] {
-  const cards = allFormatCards();
+  const cards = allFormatCards().filter((c) => !isVideoFormat(c.id));
   return FAMILY_ORDER.map((family) => ({ family, label: FAMILY_LABELS[family], formats: cards.filter((c) => c.family === family) })).filter((g) => g.formats.length > 0);
 }
 

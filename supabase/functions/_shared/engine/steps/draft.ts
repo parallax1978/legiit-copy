@@ -16,6 +16,8 @@ import type { LeadType } from "../schemas/common.ts";
 import { ArgumentOutput } from "../schemas/argument.ts";
 import { retrieve, formatExamplesForPrompt } from "../retrieval.ts";
 import { draftPrompt, type DraftArgs } from "../prompts/draft.v29.ts";
+import { videoDraftPrompt } from "../prompts/video_draft.v1.ts";
+import { videoBriefOf } from "../video/brief.ts";
 import { describePlan, planDraft, type DraftCall } from "../draft/plan.ts";
 import { SEQUENCE_ROLES, sectionBaseId } from "../formats/index.ts";
 import { evaluateGates } from "../tells.ts";
@@ -125,8 +127,12 @@ export async function runDraft(ctx: StepContext, deps: DraftDeps): Promise<StepR
   // rows the user dropped never reach the writer; a citation of one is rejected like an invented id
   const known = knownClaimIds(usableClaims(ctx.claims));
 
+  // an organic video is written by the video writer from its angle; the sales interrogation does not apply (docs/04 Section 14)
+  const video = videoBriefOf(ctx.offer);
+  const writer = video ? videoDraftPrompt : draftPrompt;
+
   // (1) pre-draft interrogation, in code
-  const q = interrogate({
+  const q = video ? { ok: true as const, thesis: ctx.winningAngle?.thesis ?? argOut?.thesis ?? video.topic } : interrogate({
     winner: ctx.winningAngle ? { candidate: ctx.winningAngle.candidate, thesis: ctx.winningAngle.thesis } : null,
     thesisFallback: argOut?.thesis ?? null,
     awareness: target.awareness,
@@ -194,8 +200,8 @@ export async function runDraft(ctx: StepContext, deps: DraftDeps): Promise<StepR
     let note: string | null = extraNote;
     for (;;) {
       const res = single
-        ? await deps.call(ctx, "draft", draftPrompt, { ...args, retryNote: note }, SectionDraft, `draft ${call.units[0].id}${attempt ? " (retry)" : ""}`)
-        : await deps.call(ctx, "draft", draftPrompt, { ...args, retryNote: note }, SectionGroupDraft, `draft ${call.units.map((u) => u.id).join("+")}${attempt ? " (retry)" : ""}`);
+        ? await deps.call(ctx, "draft", writer, { ...args, retryNote: note }, SectionDraft, `draft ${call.units[0].id}${attempt ? " (retry)" : ""}`)
+        : await deps.call(ctx, "draft", writer, { ...args, retryNote: note }, SectionGroupDraft, `draft ${call.units.map((u) => u.id).join("+")}${attempt ? " (retry)" : ""}`);
       callsThisInvocation++;
       model = res.model;
       const returned = "section" in res.output ? [res.output.section] : res.output.sections;
@@ -212,7 +218,7 @@ export async function runDraft(ctx: StepContext, deps: DraftDeps): Promise<StepR
     let attempt = 0;
     let note: string | null = null;
     for (;;) {
-      const res = await deps.call(ctx, "draft", draftPrompt, { ...args, retryNote: note }, LeadsDraft, `draft leads${attempt ? " (retry)" : ""}`, { effortRungsDown: 1 });
+      const res = await deps.call(ctx, "draft", writer, { ...args, retryNote: note }, LeadsDraft, `draft leads${attempt ? " (retry)" : ""}`, { effortRungsDown: 1 });
       callsThisInvocation++;
       model = res.model;
       const normalized = normalizeLeads(res.output.leads, leadTypes!);
@@ -229,7 +235,7 @@ export async function runDraft(ctx: StepContext, deps: DraftDeps): Promise<StepR
     let attempt = 0;
     let note: string | null = extraNote;
     for (;;) {
-      const res = await deps.call(ctx, "draft", draftPrompt, { ...args, retryNote: note }, WholeDraft, `draft whole piece${attempt ? " (retry)" : ""}`, { effortRungsDown: 1 });
+      const res = await deps.call(ctx, "draft", writer, { ...args, retryNote: note }, WholeDraft, `draft whole piece${attempt ? " (retry)" : ""}`, { effortRungsDown: 1 });
       callsThisInvocation++;
       model = res.model;
       const matched = matchSections(res.output.sections, call);
@@ -285,7 +291,7 @@ export async function runDraft(ctx: StepContext, deps: DraftDeps): Promise<StepR
     const withOpening = (sections: Section[], ls: LeadVariantT[] | null) => orderSections(spec, only.kind === "whole" && ls ? [...sections, provisionalLeadSection(only.lead!.id, leadSpec?.name ?? null, ls)] : sections);
     let failures: string[] = [];
     try {
-      failures = evaluateGates(withOpening(drafted, leads), spec, { productName: ctx.brief?.product_name ?? ctx.offer?.name ?? null }).failures;
+      failures = evaluateGates(withOpening(drafted, leads), spec, { productName: video ? null : ctx.brief?.product_name ?? ctx.offer?.name ?? null }).failures;
     } catch (e) {
       console.warn("hard gates skipped:", e instanceof Error ? e.message : e);
     }

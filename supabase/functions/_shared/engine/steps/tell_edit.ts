@@ -8,6 +8,7 @@
  * Resumable like the draft step: a TellEditPartial is saved after every group, and when the next group would not
  * fit in the invocation the step returns `continueLater`; at least one group runs per invocation.
  */
+import { videoBriefOf } from "../video/brief.ts";
 import type { StepContext, StepResult } from "./types.ts";
 import type { FormatSpec } from "../formats/spec.ts";
 import { TellEditCall, TellEditOutput, TellEditPartial, type TellEditAuditItem, type TellEditPoint } from "../schemas/tell_edit.ts";
@@ -92,7 +93,7 @@ export async function runTellEdit(ctx: StepContext, deps: { call: typeof callSte
   // the tools and metrics the comparative ledger rows name join the talking-tool rule's nouns (tells.ts toolNamesFrom)
   const toolNames = toolNamesFrom(ctx.claims ?? [], exemptTerms);
   // the product's name: the opening rule for a product pointed at before it is introduced (tells.ts unintroduced_product)
-  const productName = ctx.brief?.product_name ?? ctx.offer?.name ?? null;
+  const productName = videoBriefOf(ctx.offer) ? null : ctx.brief?.product_name ?? ctx.offer?.name ?? null; // a video has no product
   const before = ownerTellCount(source, spec, exemptTerms, toolNames, productName);
   const cadence = flatCadence(source, spec);
   // the user's accepted wording for a ledger row ("rewrite") and, on a page that takes payment, the guarantee sentence

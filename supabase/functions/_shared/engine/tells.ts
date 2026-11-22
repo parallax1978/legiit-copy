@@ -50,6 +50,8 @@ export const DENSITY_PROFILES: Record<FormatId, DensityProfile> = {
   sms: "email",
   organic_social: "social",
   tiktok_reels: "social",
+  youtube_video: "social", // spoken to camera, calibrated like the other spoken social scripts
+  youtube_short: "social",
   optin: "optin",
   sales_letter: "page",
   landing_page_short: "page",

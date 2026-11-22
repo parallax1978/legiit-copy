@@ -490,6 +490,22 @@ The writer reads the shape as counts in the material (THE SHAPE OF THIS ONE, \`d
 | Contractions where they fit | few, about half, or most | same | same |
 | The close | the step alone; the step, then one fact; the step, then one short flat line | same | same |`;
 
+export const ORGANIC_VIDEO = `## 14. Organic video
+
+Most organic videos sell nothing. A viewer chose to click a title and a thumbnail, and the script's whole job is to pay that promise off so well that he stays to the end and wants the next one. The decisions run in this order and a later one never repairs an earlier one: the viewer and what he already knows, the promise (the title, the thumbnail text and the first spoken line make one promise), the kind of video, the route (the beats in order), the specifics in each beat, and the one ask. A video has no offer, no claims about a product and no price; its facts are the topic's facts, each with its source in the ledger, and the rules on facts (Section 8) hold unchanged.
+
+The writer:
+
+1. One promise. The title, the thumbnail text and the first line make the same promise in different words; the thumbnail adds to the title and never repeats it; the script pays the promise off in full, and nothing the packaging promises is missing from the script.
+2. The first 30 seconds confirm the click. Line one restates the promise in other words or shows the thing; then what the viewer gets and why it matters to him; then a loop the body closes. No greeting, no channel intro, no "in this video I'm going to", no subscribe ask and no sponsor before the payoff begins.
+3. Every beat delivers a specific: a step he can do, an example with names and numbers from the ledger, a demonstration, or a fact with its tag. A beat that only restates is cut.
+4. Every beat ends on a reason to keep watching: a question raised, a payoff promised a little later, a turn. Beats join on but and therefore, never and then. The strongest item or the answer is kept for its place.
+5. Written for the ear. One idea a sentence, said the way the speaker talks, at about 150 words a minute; the length the user picked sets the words. What the viewer sees (on-screen text, the screen, the chart, the result) goes in a caption block beside the line it supports.
+6. The payoff lands in full before the ask. One ask, after the payoff: the user's call to action, else the next video that continues this one. Then stop: no long goodbye.
+7. Facts. Every number, study, name, quote and story carries its ledger tag or [[NEEDS SOURCE]]; never invent one. The research's facts are the only facts.
+
+The copy chief's gates for an organic video, in order, stopping at the first failure: Gate A, the promise (the packaging and the first line make one promise, and the script pays it off); Gate B, the opening and the route (the first 30 seconds confirm the click with no windup, every beat delivers a specific and ends on a reason to keep watching, the payoff lands before the ask); Gate C, the facts (every fact tagged, none invented, precision kept); Gate D, the voice (spoken, plain, none of the owner's tells, Section 7.1). The prediction is beat, lose or unsure against the strongest video already on the topic in the research.`;
+
 export const OWNER_TELLS = `### 7.1 The owner's tells and words
 
 These are the owner's rules. They apply to every piece in every format: the writer follows them, the tell edit removes what slips through, the detector counts them, and the copy chief fails a stack at Gate D. Each is a pattern, not a word list: rewording a banned pattern with a synonym or near-variant is the same tell.
@@ -541,7 +557,7 @@ The tell edit. Every draft and every revision passes this edit before the cold r
 
 Scoring: tells 11-13 are Tier 0; every other 7.1 tell, word or windup is Tier 1 (weight 4) per hit (a repeated run of words counts from the second repeat in a piece, since one is common in human posts), and two or more in a piece are the stack the copy chief fails at Gate D and the mechanical pass sends back to revision.`;
 
-export const STANDARD = { RULES, ARGUMENT_SELECTION, LEAD_SELECTION, PROOF_PLACEMENT, OFFER_PRESENTATION, COPY_CHIEF_RUBRIC, AI_TELL_CHECKLIST, CLAIMS_AND_FACTUAL_REVIEW, FORMAT_SPECS, VOICE_CAPTURE, EXEMPLARS, MANNER, SHAPE } as const;
+export const STANDARD = { RULES, ARGUMENT_SELECTION, LEAD_SELECTION, PROOF_PLACEMENT, OFFER_PRESENTATION, COPY_CHIEF_RUBRIC, AI_TELL_CHECKLIST, CLAIMS_AND_FACTUAL_REVIEW, FORMAT_SPECS, VOICE_CAPTURE, EXEMPLARS, MANNER, SHAPE, ORGANIC_VIDEO } as const;
 export const STANDARD_TITLES: Record<string, string> = {
   "RULES": "The standard",
   "ARGUMENT_SELECTION": "Argument selection",
@@ -555,5 +571,6 @@ export const STANDARD_TITLES: Record<string, string> = {
   "VOICE_CAPTURE": "Voice capture",
   "EXEMPLARS": "Exemplars from the masters",
   "MANNER": "Manner",
-  "SHAPE": "Shape"
+  "SHAPE": "Shape",
+  "ORGANIC_VIDEO": "Organic video"
 };

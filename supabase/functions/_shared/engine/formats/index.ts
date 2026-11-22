@@ -29,6 +29,8 @@ import { vsl_long } from "./specs/vsl_long.ts";
 import { vsl_short } from "./specs/vsl_short.ts";
 import { webinar_package } from "./specs/webinar_package.ts";
 import { youtube_ad } from "./specs/youtube_ad.ts";
+import { youtube_video } from "./specs/youtube_video.ts";
+import { youtube_short } from "./specs/youtube_short.ts";
 
 export const FORMATS: Record<FormatId, FormatSpec> = {
   sales_letter,
@@ -54,6 +56,8 @@ export const FORMATS: Record<FormatId, FormatSpec> = {
   cold_email,
   pricing_page,
   podcast_read,
+  youtube_video,
+  youtube_short,
 };
 
 export function getFormat(id: FormatId): FormatSpec {

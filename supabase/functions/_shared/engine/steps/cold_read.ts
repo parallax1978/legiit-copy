@@ -9,7 +9,9 @@
 import type { StepFn } from "./types.ts";
 import { ColdRead } from "../schemas/review.ts";
 import { STEP_DEFAULTS } from "../config.ts";
-import { coldReadPrompt, type ColdReadArgs } from "../prompts/cold_read.v7.ts";
+import { coldReadPrompt as salesColdReadPrompt, type ColdReadArgs } from "../prompts/cold_read.v7.ts";
+import { videoColdReadPrompt } from "../prompts/video_cold_read.v1.ts";
+import { videoBriefOf } from "../video/brief.ts";
 import { draftPrompt } from "../prompts/draft.v8.ts";
 import { leadSectionId } from "../draft/plan.ts";
 import { leadsWithinGrade } from "../draft/leads.ts";
@@ -20,6 +22,8 @@ import { callStep, latestDraftOutput, resolvedModel } from "../draft/step_util.t
 
 export const cold_readStep: StepFn = async (ctx) => {
   const spec = ctx.format;
+  // a viewer, not a buyer, for an organic video (docs/04 Section 14)
+  const coldReadPrompt = videoBriefOf(ctx.offer) ? videoColdReadPrompt : salesColdReadPrompt;
   const draft = latestDraftOutput(ctx);
 
   const coldModel = resolvedModel(ctx, "cold_read", coldReadPrompt);

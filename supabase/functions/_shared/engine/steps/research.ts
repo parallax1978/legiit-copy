@@ -10,6 +10,8 @@
  * attempt. Code enforces what code can: themes with fewer than three quotes are low confidence, objections
  * without a verbatim move to unsourced hypotheses, sources are merged.
  */
+import { videoBriefOf } from "../video/brief.ts";
+import { runTopicResearch } from "./video.ts";
 import { z } from "zod";
 import { lowerEffort, MAX_TOKENS_PER_CALL, STEP_DEFAULTS } from "../config.ts";
 import { callModel, TruncatedError } from "../llm.ts";
@@ -142,6 +144,9 @@ export function carryPriorResearch(collect: ResearchCollect, prior: Dossier | nu
 export function makeResearchStep(deps: Partial<ResearchDeps> = {}): StepFn {
   const call = deps.call ?? callModel;
   return async (ctx) => {
+    // an organic video researches its topic, not a market (docs/04 Section 14)
+    const video = videoBriefOf(ctx.offer);
+    if (video) return runTopicResearch(ctx, video, { call });
     const brief = requireBrief(ctx);
     const claims = ctx.claims.filter((c) => c.user_decision !== "drop");
     const fetchFirst = fetchFirstUrls(brief);

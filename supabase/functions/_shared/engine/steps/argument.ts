@@ -12,6 +12,8 @@
  * candidates (or one-sentence rationales) at one rung less effort. Candidate generation runs one rung below
  * the step's effort: it is a search, and thinking shares max_tokens with twenty candidates.
  */
+import { videoBriefOf } from "../video/brief.ts";
+import { runVideoAngle } from "./video.ts";
 import { z } from "zod";
 import { assembleArgument, gateCandidates, indexJudged, isSurvivor, type JudgedEntry, ScoringOutput } from "../argument/assemble.ts";
 import { CandidatesOutput, isExcluded, normalizeCandidates, readExclusions } from "../argument/candidates.ts";
@@ -78,6 +80,9 @@ export function makeArgumentStep(deps: Partial<ArgumentDeps> = {}): StepFn {
   const call = deps.call ?? callModel;
   const retrieveFn = deps.retrieve ?? retrieve;
   return async (ctx) => {
+    // an organic video picks its angle (the packaging and the promise), not a sales argument (docs/04 Section 14)
+    const video = videoBriefOf(ctx.offer);
+    if (video) return runVideoAngle(ctx, video, { call });
     const brief = requireBrief(ctx);
     const dossier = requireDossier(ctx);
     const claims = ctx.claims.filter((c) => c.user_decision !== "drop");

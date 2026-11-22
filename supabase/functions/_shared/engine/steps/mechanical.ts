@@ -2,6 +2,7 @@
  * Step 7, mechanical passes. Code only, no model call: the tiered tell detector, FK grade, cadence floor,
  * "and then" count and the format hard gates from the spec. Every flagged tell becomes a draft flag.
  */
+import { videoBriefOf } from "../video/brief.ts";
 import { z } from "zod";
 import type { StepEffects, StepFn, StepResult } from "./types.ts";
 import { Section } from "../schemas/draft.ts";
@@ -150,7 +151,7 @@ export const mechanicalStep: StepFn = async (ctx): Promise<StepResult<Mechanical
   // the offer's own words are exempt here exactly as in the tell edit, or the stack would loop revisions on them
   const exemptTerms = exemptTermsFrom(ctx.offer?.name, ctx.brief?.product_name);
   // the tools the comparative ledger rows name join the talking-tool rule's nouns, as in the tell edit
-  const report = MechanicalReport.parse(analyzeDraft(sections, ctx.format, { exemptTerms, toolNames: toolNamesFrom(ctx.claims ?? [], exemptTerms), productName: ctx.brief?.product_name ?? ctx.offer?.name ?? null }));
+  const report = MechanicalReport.parse(analyzeDraft(sections, ctx.format, { exemptTerms, toolNames: toolNamesFrom(ctx.claims ?? [], exemptTerms), productName: videoBriefOf(ctx.offer) ? null : ctx.brief?.product_name ?? ctx.offer?.name ?? null }));
   // the piece says the argument's promise (rule 8): a draft that only describes the product, or says half a promise of
   // two results, carries a note to the revision with the line to rewrite. A note, not a hard fail: the match is on
   // words, and a piece that says the promise in other words never costs a review cycle for it

@@ -24,6 +24,8 @@ export const FORMAT_IDS = [
   "cold_email",
   "pricing_page",
   "podcast_read",
+  "youtube_video",
+  "youtube_short",
 ] as const;
 export const FormatId = z.enum(FORMAT_IDS);
 export type FormatId = z.infer<typeof FormatId>;

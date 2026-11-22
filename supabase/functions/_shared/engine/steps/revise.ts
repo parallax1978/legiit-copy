@@ -5,7 +5,9 @@
  */
 import type { StepFn } from "./types.ts";
 import { ColdRead, EditorialVerdict, FactualOutput, MechanicalReport, RevisionOutput } from "../schemas/review.ts";
-import { revisePrompt, type ReviseArgs } from "../prompts/revise.v31.ts";
+import { revisePrompt as salesRevisePrompt, type ReviseArgs } from "../prompts/revise.v31.ts";
+import { videoRevisePrompt } from "../prompts/video_revise.v1.ts";
+import { videoBriefOf } from "../video/brief.ts";
 import { knownClaimIds, normalizeQuote, sectionsText, unknownLedgerRefs, usableClaims } from "../draft/ledger.ts";
 import { offerTerms, pendingFactualFlags, reconcileRevision, revisionQuotes } from "../draft/review.ts";
 import { assembleDraft, toDraftEffect } from "../draft/assemble.ts";
@@ -46,10 +48,11 @@ export const reviseStep: StepFn = async (ctx) => {
   const options = parseOptions(ctx.generation.options);
   // the lead offer's figures, minus any the user dropped from the ledger: a revision moves them, never loses them
   const terms = offerTerms(ctx.brief, (ctx.claims ?? []).filter((c) => c.user_decision === "drop").map((c) => c.claim_text));
+  const revisePrompt = videoBriefOf(ctx.offer) ? videoRevisePrompt : salesRevisePrompt;
   const args: ReviseArgs = { draft, editorial, factual: factualPending, mechanical, coldRead, cycle, purpose: options.purpose ?? null, instructions: options.instructions ?? null, retryNote: null };
   const run = async (retryNote: string | null) => {
     const res = await callStep(ctx, "revise", revisePrompt, { ...args, retryNote }, RevisionOutput, `revise ${cycle}${retryNote ? " (retry)" : ""}`);
-    const rec = reconcileRevision(draft.sections, res.output, quotes, doNotTouch, promise, { productName: ctx.brief?.product_name ?? ctx.offer?.name ?? null, offerTerms: terms });
+    const rec = reconcileRevision(draft.sections, res.output, quotes, doNotTouch, promise, { productName: videoBriefOf(ctx.offer) ? null : ctx.brief?.product_name ?? ctx.offer?.name ?? null, offerTerms: terms });
     const unknown = unknownLedgerRefs(rec.sections, known);
     return { res, rec, unknown };
   };

@@ -4,7 +4,9 @@
  */
 import type { StepFn } from "./types.ts";
 import { ColdRead, EditorialVerdict, MechanicalReport } from "../schemas/review.ts";
-import { editorialPrompt, type EditorialArgs } from "../prompts/editorial.v29.ts";
+import { editorialPrompt as salesEditorialPrompt, type EditorialArgs } from "../prompts/editorial.v29.ts";
+import { videoEditorialPrompt } from "../prompts/video_editorial.v1.ts";
+import { videoBriefOf } from "../video/brief.ts";
 import { parseOptions } from "../draft/options.ts";
 import { targetAwareness } from "../draft/ledger.ts";
 import { dropNoteProblems, editorialFlags, noteProblems, validateEditorial } from "../draft/review.ts";
@@ -37,6 +39,7 @@ export const editorialStep: StepFn = async (ctx) => {
     retryNote: null,
   };
 
+  const editorialPrompt = videoBriefOf(ctx.offer) ? videoEditorialPrompt : salesEditorialPrompt;
   await ctx.progress("Copy chief review: gates A-D in order, then the prediction");
   let res = await callStep(ctx, "editorial", editorialPrompt, args, EditorialVerdict, "editorial review");
   // the verdict's shape, and the reviewer's rules on its notes (never ask for proof, never weaken a promise): one retry
