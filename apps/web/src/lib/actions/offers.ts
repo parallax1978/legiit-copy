@@ -76,6 +76,8 @@ const SourcesInput = z.object({
   files: z.array(SourceFile).default([]),
   /** open each address in the headless browser first (off for a caller whose browser read already failed) */
   browser: z.boolean().default(true),
+  /** build the brief from the sources once they are read (off for a video's references: a video has no offer brief) */
+  extract: z.boolean().default(true),
 });
 
 /** The browser reads' share of an add-sources call: the rest of the addresses go to the plain fetch. */
@@ -134,6 +136,18 @@ function rewriteMarker(setup: unknown): { rewrite?: J; video?: J } {
   // a video's topic record (lib/video.ts) keeps its brief through a setup save too
   if (o.video && typeof o.video === "object") out.video = o.video as J;
   return out;
+}
+
+/** Makes a new record a video's topic: the brief the video steps read (engine video/brief.ts), ready to write from. */
+export async function markVideo(offerId: string, video: Record<string, string | null>): Promise<ActionResult> {
+  const g = await editor();
+  if (!g.ok) return fail(g.error);
+  const offer = await loadOffer(g.ctx, offerId);
+  if (!offer) return fail("Offer not found.");
+  const current = offer.setup && typeof offer.setup === "object" && !Array.isArray(offer.setup) ? (offer.setup as Record<string, J>) : {};
+  const { error } = await g.ctx.supabase.from("offers").update({ setup: { ...current, video: video as unknown as J }, status: "ready" }).eq("id", offer.id);
+  if (error) return fail(error.message);
+  return done(undefined);
 }
 
 /** Marks an offer as a page being rewritten (the Rewrite page lists these until a piece is written from them). */
@@ -196,11 +210,11 @@ async function insertAndIngest(ctx: Ctx, input: z.output<typeof SourcesInput>): 
   if (rows.length === 0) return fail("Add at least one source: a URL, a file or a description.");
   const { data: inserted, error } = await supabase.from("offer_sources").insert(rows).select("id");
   if (error) return fail(error.message);
-  await supabase.from("offers").update({ status: "extracting" }).eq("id", offer.id);
+  if (input.extract) await supabase.from("offers").update({ status: "extracting" }).eq("id", offer.id);
   const ids = (inserted ?? []).map((r) => r.id);
   const errors: string[] = [];
   for (let i = 0; i < ids.length; i++) {
-    const err = await invokeFn(supabase, "ingest-source", { source_id: ids[i], run_extraction: i === ids.length - 1 });
+    const err = await invokeFn(supabase, "ingest-source", { source_id: ids[i], run_extraction: input.extract && i === ids.length - 1 });
     if (err) errors.push(err);
   }
   revalidateOffer(offer.id);

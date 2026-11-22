@@ -2,7 +2,7 @@
 import { CheckCircle2, Circle, Loader2, XCircle, PauseCircle, Clock, MinusCircle, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { GenerationRow, StepRow } from "@/lib/data/generations";
-import { buildTimeline, STEP_BLURBS, formatDuration, type TimelineStatus } from "./outputs";
+import { buildTimeline, stepBlurb, formatDuration, type TimelineStatus } from "./outputs";
 
 const ICON: Record<TimelineStatus, { Icon: typeof Circle; className: string; spin?: boolean }> = {
   completed: { Icon: CheckCircle2, className: "text-good" },
@@ -41,7 +41,7 @@ export function StepTimeline({ generation, steps, compact = false }: { generatio
               {isCurrent && generation.progress_message && <p className="mt-0.5 text-xs text-brand-strong">{generation.progress_message}</p>}
               {e.summary && e.status !== "running" && <p className="mt-0.5 text-xs text-ink-muted line-clamp-3">{e.summary}</p>}
               {e.error && <p className="mt-0.5 text-xs text-bad">{e.error}</p>}
-              {!compact && !e.summary && !e.error && !isCurrent && e.status !== "completed" && <p className="mt-0.5 text-xs text-ink-soft">{STEP_BLURBS[e.step]}</p>}
+              {!compact && !e.summary && !e.error && !isCurrent && e.status !== "completed" && <p className="mt-0.5 text-xs text-ink-soft">{stepBlurb(e.step, generation.format)}</p>}
             </div>
           </li>
         );

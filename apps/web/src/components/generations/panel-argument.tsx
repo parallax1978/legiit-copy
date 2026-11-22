@@ -10,6 +10,7 @@ import { MAX_WEIGHTED } from "@engine/schemas/argument.ts";
 import { tryAnotherAngle } from "@/lib/actions/generations";
 import { getArgument } from "./outputs";
 import { LedgerChip } from "@/components/editor/ledger-chip";
+import { videoAngleOf, type VideoAngle } from "@engine/schemas/video.ts";
 
 type Candidate = ArgumentOutput["candidates"][number];
 
@@ -36,6 +37,13 @@ export function ArgumentPanel({ detail, canEdit }: { detail: GenerationDetail; c
 
   if (!winner && !output) {
     return <Empty>The argument step has not run yet. The winning thesis, finalists and kept losers appear here once it does.</Empty>;
+  }
+
+  // an organic video's angle is its packaging and promise, not a sales argument
+  const videoWinner = winner ? videoAngleOf(winner.candidate) : null;
+  if (videoWinner) {
+    const rest = angles.filter((a) => a !== winner).map((a) => videoAngleOf(a.candidate)).filter((v): v is VideoAngle => !!v);
+    return <VideoAngleView winner={videoWinner} thesis={winner?.thesis ?? null} others={rest} />;
   }
 
   const c = winner ? candidateOf(winner) : null;
@@ -176,4 +184,37 @@ function Field({ label, value, strong }: { label: string; value: string | null |
 
 export function Empty({ children }: { children: React.ReactNode }) {
   return <p className="rounded-lg border border-dashed border-line p-4 text-center text-sm text-ink-muted">{children}</p>;
+}
+
+function VideoAngleView({ winner, thesis, others }: { winner: VideoAngle; thesis: string | null; others: VideoAngle[] }) {
+  return (
+    <div className="space-y-5">
+      <div className="rounded-lg border border-brand-soft bg-brand-faint/50 p-3">
+        <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-brand-strong"><Trophy className="h-3 w-3" /> Chosen angle</div>
+        <p className="text-sm font-semibold leading-snug text-ink">{winner.title}</p>
+        {thesis && <p className="mt-1 text-sm leading-snug text-ink-muted">{thesis}</p>}
+      </div>
+      <dl className="grid gap-3 text-sm">
+        <Field label="Thumbnail text" value={winner.thumbnail_text} strong />
+        <Field label="First line" value={winner.hook} />
+        <Field label="The promise" value={winner.promise} />
+        <Field label="How the script pays it off" value={winner.payoff} />
+        <Field label="What the other videos leave out" value={winner.gap} />
+        <Field label="Other titles" value={winner.alt_titles.join(" | ") || null} />
+      </dl>
+      {others.length > 0 && (
+        <section>
+          <h3 className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-muted"><Lightbulb className="h-3 w-3" /> The other angles</h3>
+          <ul className="space-y-2">
+            {others.map((a) => (
+              <li key={a.id} className="rounded-lg border border-line p-2.5 text-sm">
+                <div className="font-medium text-ink">{a.title}</div>
+                <div className="text-xs text-ink-muted">{a.video_type.replace("_", " ")} · thumbnail &ldquo;{a.thumbnail_text}&rdquo; · {a.promise}</div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
 }

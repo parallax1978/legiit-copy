@@ -7,16 +7,18 @@ import { ArrowLeft, Ban, RotateCcw, Loader2, ExternalLink, PlayCircle, FileSigna
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { GenerationDetail } from "@/lib/data/generations";
-import { formatName } from "@/lib/formats";
+import { formatName, isVideoFormat } from "@/lib/formats";
 import { cancelGeneration, retryGeneration, continueGeneration, draftWithOfferAsWritten, rewriteGeneration } from "@/lib/actions/generations";
 import { useLiveRefresh } from "./use-live-refresh";
 import { StatusBadge } from "./status-badge";
 import { StepTimeline } from "./step-timeline";
 import { EditorPage } from "./editor-page";
-import { getOffer, STEP_LABELS, type StepName } from "./outputs";
+import { getOffer, stepLabel, type StepName } from "./outputs";
 
 export function GenerationView({ detail, canEdit }: { detail: GenerationDetail; canEdit: boolean }) {
   const { generation, offer } = detail;
+  // an organic video has no offer: its topic is shown, not linked as one, and "Write another" opens the video page
+  const video = isVideoFormat(generation.format);
   const status = generation.status;
   const live = status === "queued" || status === "running";
   useLiveRefresh({ generationId: generation.id, polling: live });
@@ -42,7 +44,7 @@ export function GenerationView({ detail, canEdit }: { detail: GenerationDetail; 
               <StatusBadge status={status} size="md" />
             </div>
             <p className="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-ink-muted">
-              {offer ? <Link href={`/app/offers/${offer.id}`} className="font-medium text-ink hover:underline">{offer.name}</Link> : <span>Offer removed</span>}
+              {offer && video ? <span className="font-medium text-ink">{offer.name}</span> : offer ? <Link href={`/app/offers/${offer.id}`} className="font-medium text-ink hover:underline">{offer.name}</Link> : <span>Offer removed</span>}
               <span>·</span>
               <span title={new Date(generation.created_at).toLocaleString()}>{formatDistanceToNow(new Date(generation.created_at), { addSuffix: true })}</span>
               {detail.voiceProfile && <><span>·</span><span>voice: {detail.voiceProfile.name}</span></>}
@@ -67,7 +69,7 @@ export function GenerationView({ detail, canEdit }: { detail: GenerationDetail; 
             )}
             {canEdit && offer && (
               <Button variant="ghost" size="sm" asChild>
-                <Link href={`/app/generations/new?from=${generation.id}`}>Write another</Link>
+                <Link href={video ? `/app/video/new?from=${generation.id}` : `/app/generations/new?from=${generation.id}`}>Write another</Link>
               </Button>
             )}
           </div>
@@ -87,14 +89,14 @@ export function GenerationView({ detail, canEdit }: { detail: GenerationDetail; 
             {status === "needs_input" && <NeedsInputCard detail={detail} canEdit={canEdit} pending={pending} onContinue={() => act(() => continueGeneration(generation.id), "Continuing from argument selection")} onSkip={() => act(() => draftWithOfferAsWritten(generation.id), "Drafting from the offer as written")} />}
             {status === "failed" && (
               <div className="rounded-card border border-bad/30 bg-bad-soft/40 p-5">
-                <h2 className="flex items-center gap-2 text-base font-semibold text-bad"><AlertTriangle className="h-4 w-4" /> The run failed{generation.current_step ? ` at ${STEP_LABELS[generation.current_step as StepName] ?? generation.current_step}` : ""}</h2>
+                <h2 className="flex items-center gap-2 text-base font-semibold text-bad"><AlertTriangle className="h-4 w-4" /> The run failed{generation.current_step ? ` at ${stepLabel(generation.current_step as StepName, generation.format) ?? generation.current_step}` : ""}</h2>
                 <p className="mt-1 whitespace-pre-line text-sm text-ink">{generation.error ?? "No error was recorded."}</p>
                 <p className="mt-2 text-xs text-ink-muted">Retry restarts from this step. Earlier steps, including research and the argument, are reused.</p>
               </div>
             )}
             {status === "cancelled" && (
               <div className="rounded-card border border-line bg-surface p-5 text-sm text-ink-muted">
-                This run was cancelled{generation.progress_message ? ` (${generation.progress_message})` : ""}. Resume to pick up from {generation.current_step ? STEP_LABELS[generation.current_step as StepName] ?? generation.current_step : "the start"}.
+                This run was cancelled{generation.progress_message ? ` (${generation.progress_message})` : ""}. Resume to pick up from {generation.current_step ? stepLabel(generation.current_step as StepName, generation.format) ?? generation.current_step : "the start"}.
               </div>
             )}
             {hasDrafts && (
@@ -113,7 +115,7 @@ export function GenerationView({ detail, canEdit }: { detail: GenerationDetail; 
 
 function RunningCard({ detail }: { detail: GenerationDetail }) {
   const { generation } = detail;
-  const step = generation.current_step ? STEP_LABELS[generation.current_step as StepName] ?? generation.current_step : null;
+  const step = generation.current_step ? stepLabel(generation.current_step as StepName, generation.format) ?? generation.current_step : null;
   return (
     <div className="rounded-card border border-line bg-surface p-5 shadow-card">
       <div className="flex items-center gap-2 text-sm">

@@ -34,6 +34,20 @@ export const STEP_BLURBS: Record<StepName, string> = {
   ship: "The verdict and a short list of what to check before you use it.",
 };
 
+/** An organic video's research and argument steps do different jobs (engine steps/video.ts): their own names and descriptions. */
+const VIDEO_STEP_LABELS: Partial<Record<StepName, string>> = { research: "Topic research", argument: "Angle and packaging" };
+const VIDEO_STEP_BLURBS: Partial<Record<StepName, string>> = {
+  research: "What viewers ask, what the videos already on the topic say and leave out, and the facts with their sources.",
+  argument: "Six titles, thumbnail texts and first lines; the one the research can pay off best wins.",
+};
+const isVideo = (format: string | null | undefined) => format === "youtube_video" || format === "youtube_short";
+export function stepLabel(step: StepName, format?: string | null): string {
+  return (isVideo(format) && VIDEO_STEP_LABELS[step]) || STEP_LABELS[step];
+}
+export function stepBlurb(step: StepName, format?: string | null): string {
+  return (isVideo(format) && VIDEO_STEP_BLURBS[step]) || STEP_BLURBS[step];
+}
+
 export const REVIEW_LOOP: StepName[] = ["tell_edit", "cold_read", "editorial", "mechanical", "factual", "revise"];
 
 export function stepOrder(generation: GenerationRow, steps: Pick<StepRow, "step">[] = []): StepName[] {
@@ -146,7 +160,7 @@ export function buildTimeline(generation: GenerationRow, steps: StepRow[]): Time
     const cost = rows.reduce((n, r) => n + Number(r.cost_usd ?? 0), 0);
     return {
       step,
-      label: STEP_LABELS[step],
+      label: stepLabel(step, generation.format),
       status,
       attempts: rows.filter((r) => r.status !== "continued").length,
       cycles,

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { Plus, Globe } from "lucide-react";
+import { Plus, Globe, Video } from "lucide-react";
 import { requireWorkspace, canEdit } from "@/lib/auth";
 import { listGenerations, listOfferOptions } from "@/lib/data/generations";
 import { listRewrites } from "@/lib/data/offers";
@@ -35,6 +35,9 @@ export default async function GenerationsPage({ searchParams }: { searchParams: 
         actions={
           editor ? (
             <>
+              <Button asChild variant="outline" className="rounded-full">
+                <Link href="/app/video/new"><Video className="h-4 w-4" /> YouTube script</Link>
+              </Button>
               <Button asChild variant="outline" className="rounded-full">
                 <Link href="/app/rewrite"><Globe className="h-4 w-4" /> Rewrite a page{waiting ? ` (${waiting} read, not written)` : ""}</Link>
               </Button>
