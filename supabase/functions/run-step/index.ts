@@ -205,6 +205,15 @@ async function runMessage(body: Body): Promise<void> {
     return;
   }
 
+  // a step that reads the offer waits while its brief and ledger are being built (a run started right after the
+  // offer, or after Write copy started the build): the wait spends no attempt
+  if (WAITS_FOR_BRIEF.has(step) && (await briefBuilding(db, gen.offer_id))) {
+    await db.from("generations").update({ progress_message: "Waiting for the offer's brief and facts to finish building." }).eq("id", generationId);
+    await enqueue(db, generationId, step, BRIEF_WAIT_SECONDS);
+    await ack(db, msgId);
+    return;
+  }
+
   // 3. running row + generation status
   const startedAt = new Date().toISOString();
   const { data: stepRow, error: insErr } = await db
@@ -413,6 +422,20 @@ function resumePartial(thisPass: StepRowLite[]): unknown | null {
 
 /** An offer marked "extracting" this long after its last write, with no source still being read, is not being built. */
 export const STALE_EXTRACTING_MS = 4 * 60_000;
+
+/** The steps that read the offer's brief or ledger, and how long one waits before looking again. */
+const WAITS_FOR_BRIEF = new Set<string>(["research", "offer", "argument", "draft"]);
+const BRIEF_WAIT_SECONDS = 20;
+
+/** The offer's brief is being built right now: marked extracting, and either a source is still being read or the build wrote recently. */
+export async function briefBuilding(db: Db, offerId: string): Promise<boolean> {
+  const [{ data: offer }, { data: busy }] = await Promise.all([
+    db.from("offers").select("status, updated_at").eq("id", offerId).maybeSingle(),
+    db.from("offer_sources").select("id").eq("offer_id", offerId).in("extraction_status", ["pending", "processing"]).limit(1),
+  ]);
+  if (!offer || offer.status !== "extracting") return false;
+  return !!busy?.length || Date.now() - Date.parse(offer.updated_at) <= STALE_EXTRACTING_MS;
+}
 
 // ---------- failure ----------
 interface FailArgs {

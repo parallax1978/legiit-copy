@@ -341,7 +341,12 @@ export async function leaveExtracting(db: Db, offerId: string, output: IntakeOut
       const brief = { ...output.brief, unknowns: [...output.brief.unknowns, `Extraction error: ${msg}`] };
       await db.from("offers").update({ status: "needs_review", brief: brief as unknown as JsonValue }).eq("id", offerId);
     } else {
-      await db.from("offers").update({ status: "draft" }).eq("id", offerId);
+      // nothing came back: the brief stays as it was, and the reason shows on the offer page instead of an empty form
+      const { data: offer } = await db.from("offers").select("brief").eq("id", offerId).maybeSingle();
+      const prior = offer?.brief && typeof offer.brief === "object" && !Array.isArray(offer.brief) ? (offer.brief as Record<string, JsonValue>) : {};
+      const unknowns = Array.isArray(prior.unknowns) ? prior.unknowns.filter((u) => typeof u === "string" && !u.startsWith("Extraction error:")) : [];
+      const brief = { ...prior, unknowns: [...unknowns, `Extraction error: ${msg}. Use Build the brief or Re-run extraction to try again.`] };
+      await db.from("offers").update({ status: "draft", brief: brief as unknown as JsonValue }).eq("id", offerId);
     }
   } catch (err) {
     console.error(`offer ${offerId}: could not leave 'extracting'`, err);

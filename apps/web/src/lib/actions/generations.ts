@@ -51,6 +51,25 @@ export async function rewriteGeneration(generationId: string): Promise<ActionRes
 }
 
 /** Insert a queued generation; the database trigger enqueues the first step. Redirects to the generation page. */
+/**
+ * An offer with read sources but no facts list (its brief build failed, or the brief was typed by hand) gets the
+ * build started before the run: the run's first step waits for it (run-step), so the argument has facts to stand
+ * on instead of pausing for want of them. A video's topic has no brief and is left alone.
+ */
+async function buildFactsFirst(supabase: Awaited<ReturnType<typeof editorContext>>["supabase"], offer: { id: string; status: string; setup: unknown }) {
+  if (!supabase || offer.status === "extracting") return;
+  const setup = offer.setup && typeof offer.setup === "object" ? (offer.setup as Record<string, unknown>) : {};
+  if (setup.video) return;
+  const [{ count: facts }, { count: sources }] = await Promise.all([
+    supabase.from("offer_claims").select("id", { count: "exact", head: true }).eq("offer_id", offer.id),
+    supabase.from("offer_sources").select("id", { count: "exact", head: true }).eq("offer_id", offer.id).eq("extraction_status", "done"),
+  ]);
+  if (facts || !sources) return;
+  await supabase.from("offers").update({ status: "extracting" }).eq("id", offer.id);
+  const { error } = await supabase.functions.invoke("extract-offer", { body: { offer_id: offer.id } });
+  if (error) await supabase.from("offers").update({ status: offer.status }).eq("id", offer.id);
+}
+
 export async function createGeneration(raw: CreateGenerationInput): Promise<ActionResult> {
   const parsed = CreateInput.safeParse(raw);
   if (!parsed.success) return { ok: false, error: parsed.error.issues.map((i) => i.message).join(", ") };
@@ -61,11 +80,12 @@ export async function createGeneration(raw: CreateGenerationInput): Promise<Acti
   const workspaceId = current.workspace.id;
 
   const [{ data: offer }, { data: research }, { data: variant }] = await Promise.all([
-    supabase.from("offers").select("id").eq("id", input.offer_id).eq("workspace_id", workspaceId).maybeSingle(),
+    supabase.from("offers").select("id, status, setup").eq("id", input.offer_id).eq("workspace_id", workspaceId).maybeSingle(),
     supabase.from("offer_research").select("id").eq("offer_id", input.offer_id).eq("active", true).maybeSingle(),
     supabase.from("offer_variants").select("id").eq("offer_id", input.offer_id).eq("status", "approved").order("approved_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
   if (!offer) return { ok: false, error: "That offer is not in this workspace." };
+  await buildFactsFirst(supabase, offer);
 
   const options: GenerationOptions = {
     purpose: input.purpose || undefined,

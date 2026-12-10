@@ -155,7 +155,8 @@ export async function callModel<T extends z.ZodTypeAny | undefined = undefined>(
     throw e;
   }
 
-  const text = response.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text").map((b) => b.text).join("\n");
+  const blocks = response.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text").map((b) => b.text);
+  const text = blocks.join("\n");
   const sources: { url: string; title?: string }[] = [];
   let webSearches = 0;
   for (const b of response.content) {
@@ -182,10 +183,21 @@ export async function callModel<T extends z.ZodTypeAny | undefined = undefined>(
   let output: unknown = text;
   let invalid: InvalidOutputError | null = null;
   if (opts.schema && response.stop_reason !== "refusal" && response.stop_reason !== "max_tokens") {
-    const parsed = safeJson(text);
-    const result = opts.schema.safeParse(parsed);
-    if (result.success) output = result.data;
-    else invalid = new InvalidOutputError(result.error.issues.slice(0, 12).map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`), text);
+    // an answer can hold the object twice (written, then rewritten after more thinking, in separate blocks): the
+    // last one that validates is the answer. Nothing readable is a wrong-shape answer, logged and retried like one,
+    // never an exception thrown past the log.
+    const candidates = jsonCandidates(blocks);
+    let issues: string[] | null = null;
+    for (const c of candidates) {
+      const result = opts.schema.safeParse(c);
+      if (result.success) {
+        output = result.data;
+        issues = null;
+        break;
+      }
+      issues ??= result.error.issues.slice(0, 12).map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`);
+    }
+    if (output === text) invalid = new InvalidOutputError(issues ?? ["(root): the answer held no JSON object"], text);
   }
 
   await logCall(opts, { model: response.model, usage, costUsd: cost, latencyMs, stopReason: response.stop_reason, requestId, error: invalid ? invalid.message.slice(0, 1000) : null });
@@ -244,16 +256,53 @@ export function jsonOnlyInstruction(schema: unknown): string {
   ].join("\n");
 }
 
-function safeJson(text: string): unknown {
-  const t = text.trim();
-  try {
-    return JSON.parse(t);
-  } catch {
-    const start = t.indexOf("{");
-    const end = t.lastIndexOf("}");
-    if (start >= 0 && end > start) return JSON.parse(t.slice(start, end + 1));
-    throw new Error("model did not return JSON");
+/**
+ * Every JSON object an answer holds, the likeliest first: the whole answer, then each text block, then each
+ * top-level {...} found in the text, later ones before earlier ones (a rewritten object follows the first try).
+ * Never throws; an answer with no readable object gives an empty list.
+ */
+export function jsonCandidates(blocks: string[]): unknown[] {
+  const out: unknown[] = [];
+  const tryParse = (t: string) => {
+    try {
+      out.push(JSON.parse(t));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const whole = blocks.join("\n").trim();
+  if (whole && tryParse(whole)) return out;
+  for (const b of [...blocks].reverse()) if (b.trim()) tryParse(b.trim());
+  for (const o of topLevelObjects(whole).reverse()) tryParse(o);
+  return out;
+}
+
+/** The top-level {...} spans of a text, in order, skipping braces inside JSON strings. */
+function topLevelObjects(t: string): string[] {
+  const spans: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = depth > 0;
+    else if (ch === "{") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) spans.push(t.slice(start, i + 1));
+    }
   }
+  return spans;
 }
 
 function dedupeSources(s: { url: string; title?: string }[]) {

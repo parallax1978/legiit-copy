@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { countUnionParams, jsonOnlyInstruction, MAX_UNION_PARAMS, promptJsonSchema } from "../llm.ts";
+import { countUnionParams, jsonCandidates, jsonOnlyInstruction, MAX_UNION_PARAMS, promptJsonSchema } from "../llm.ts";
 import { ClaimRowInput, IntakeOutput } from "../schemas/brief.ts";
 import { CACHE_BREAK, splitCached } from "../prompts/types.ts";
 import { ArgumentOutput } from "../schemas/argument.ts";
@@ -46,4 +46,24 @@ Deno.test("splitCached: the text before the marker becomes the cached block, the
   assertEquals(splitCached("no marker here"), { cached: null, task: "no marker here" });
   assertEquals(splitCached(`${CACHE_BREAK}\n<task>only</task>`), { cached: null, task: "<task>only</task>" });
   assertEquals(splitCached(`<brief>only</brief>\n${CACHE_BREAK}`), { cached: null, task: "<brief>only</brief>" });
+});
+
+// An answer that holds the object twice (two text blocks, or one block written twice) is read, not thrown on:
+// the brief build died on "Unexpected non-whitespace character after JSON" before the call was even logged.
+Deno.test("jsonCandidates: two objects back to back give both, the later first", () => {
+  const a = JSON.stringify({ n: 1, s: "has { a brace" });
+  const b = JSON.stringify({ n: 2, s: "and an escaped \" quote }" });
+  const got = jsonCandidates([`${a}\n${b}`]) as { n: number }[];
+  assertEquals(got.map((x) => x.n), [2, 1]);
+});
+
+Deno.test("jsonCandidates: separate blocks are read on their own, the last first", () => {
+  const got = jsonCandidates(['{"n":1}', '{"n":2}']) as { n: number }[];
+  assertEquals(got[0].n, 2);
+});
+
+Deno.test("jsonCandidates: one clean object, prose around an object, and no object at all", () => {
+  assertEquals(jsonCandidates(['{"n":1}']), [{ n: 1 }]);
+  assertEquals(jsonCandidates(['Here it is: {"n":3} done']), [{ n: 3 }]);
+  assertEquals(jsonCandidates(["no json here"]), []);
 });
