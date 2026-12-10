@@ -69,7 +69,7 @@ serve(async (req) => {
     if (!sections.length) throw new HttpError(422, `none of section_ids exist in this draft (have: ${parsed.map((s) => s.section_id).join(", ")})`);
     suffix = `-${slug(sections.map((s) => s.section_id).join("-")).slice(0, 40)}`;
   }
-  const title = `${offer?.name ?? "Copy"} — ${gen.format}${draft.label ? ` — ${draft.label}` : ""}${sections.length === 1 && sections[0].title ? ` — ${sections[0].title}` : ""}`;
+  const title = `${offer?.name ?? "Copy"} | ${gen.format}${draft.label ? ` | ${draft.label}` : ""}${sections.length === 1 && sections[0].title ? ` | ${sections[0].title}` : ""}`;
 
   let body: Blob;
   switch (kind) {

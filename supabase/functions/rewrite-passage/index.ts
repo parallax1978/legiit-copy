@@ -91,11 +91,13 @@ serve(async (req) => {
     ? usable.map((c) => `- [[L:${c.id}]] (${c.claim_type}${c.evidence_grade ? `, grade ${c.evidence_grade}` : ""}${c.status === "flagged" && c.user_decision !== "keep" ? ", flagged" : ""}) ${c.claim_text}${c.precision ? `; precision: ${c.precision}` : ""}`).join("\n")
     : "(empty: nothing may be asserted beyond what the selection already says)";
 
+  // the name buyers see, from the brief; the app's label for the offer only when no brief names the product
+  const productName = (brief.success && brief.data.product_name.trim()) || (offer?.name ?? "");
   const contextBlock = located ? renderBlock(located.block) : excerptAround(draft.markdown, body.selected_text);
   const voice = voiceRes.data;
   const userMsg = [
     `FORMAT: ${gen.format}`,
-    `OFFER: ${offer?.name ?? ""}${brief.success ? `: ${brief.data.one_line}` : ""}`,
+    `OFFER: ${productName}${brief.success ? `: ${brief.data.one_line}` : ""}`,
     `THESIS (keep it): ${thesis ?? "(no argument memo on file; keep the passage's existing argument)"}`,
     `\nCLAIMS LEDGER:\n${ledger}`,
     voice ? `\nVOICE PARAMETERS (match, never imitate adjectives):\n${JSON.stringify({ parameters: voice.parameters, idiom_bank: voice.idiom_bank, dead_words: voice.dead_words })}` : "",
