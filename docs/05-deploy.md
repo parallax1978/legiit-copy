@@ -32,7 +32,9 @@ Sign in once at the deployed app so a profile exists, then:
 SUPABASE_URL=https://<ref>.supabase.co SUPABASE_SERVICE_ROLE_KEY=<service key> \
 deno run --allow-read --allow-env --allow-net supabase/seed/seed.ts --admin you@example.com
 ```
-This loads critique pairs, controls, split-test pairs (every fourth pair held out for judge calibration), eval briefs, and the v1 prompt versions, and adds you to `app_admins`. Then in **Admin → Settings** set `eval_workspace_id` (create a workspace named "Evals" and paste its id) and run **Embed all missing** in Library, Critiques and Controls.
+This loads critique pairs, controls, split-test pairs (every fourth pair held out for judge calibration), eval briefs, and the prompt version each step's code imports, and adds you to `app_admins`. Then in **Admin → Settings** set `eval_workspace_id` (create a workspace named "Evals" and paste its id) and run **Embed all missing** in Library, Critiques and Controls.
+
+To publish the prompt versions alone, without the service key, print the same rows as one SQL script and run it in the SQL editor in the same sitting as the function deploy (an active row's template replaces the deployed module's system text): `deno run -c supabase/functions/deno.json --allow-read --allow-env tools/prompt-publish-sql.ts > publish_prompts.sql`. It inserts each step's version when no row has it and makes it the step's active row when the active one is older; a second run changes nothing. It writes the module's model, effort and token budget, so compare them with a hand-tuned active row first.
 
 ## 3. Vercel
 
