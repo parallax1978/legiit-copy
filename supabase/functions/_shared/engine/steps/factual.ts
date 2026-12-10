@@ -5,18 +5,19 @@
  */
 import type { StepFn } from "./types.ts";
 import { FactualOutput } from "../schemas/review.ts";
-import { factualPrompt } from "../prompts/factual.v16.ts";
+import { factualPrompt } from "../prompts/factual.v17.ts";
 import { droppedReferenceFlags, factualFlags, postProcessFactual } from "../draft/review.ts";
 import { stripNeverTells } from "../draft/never_tells.ts";
-import { exemptTermsFrom } from "../tells.ts";
+import { exemptTermsFor } from "../draft/reader_facts.ts";
 import { callStep, latestDraftOutput } from "../draft/step_util.ts";
 
 export const factualStep: StepFn = async (ctx) => {
   const draft = latestDraftOutput(ctx);
   await ctx.progress("Factual and compliance review: ten tests in order");
 
-  // the offer's own words are not owner words in a rewrite either (a brand called "Seamless Books")
-  const exemptTerms = exemptTermsFrom(ctx.offer?.name, ctx.brief?.product_name);
+  // the offer's own words are not owner words in a rewrite either (a brand called "Seamless Books"); the reader's own
+  // state as the user gave it is a fact, so a line that states it is no invented observation and no weakening admission
+  const exemptTerms = exemptTermsFor(ctx);
   let res = await callStep(ctx, "factual", factualPrompt, { draft, retryNote: null }, FactualOutput, "factual review");
   let pp = postProcessFactual(res.output, ctx.claims, exemptTerms, ctx.format);
   if (pp.violations.length) {

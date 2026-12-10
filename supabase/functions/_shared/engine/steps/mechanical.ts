@@ -7,7 +7,8 @@ import { z } from "zod";
 import type { StepEffects, StepFn, StepResult } from "./types.ts";
 import { Section } from "../schemas/draft.ts";
 import { MechanicalReport } from "../schemas/review.ts";
-import { analyzeDraft, exemptTermsFrom, TELL_THRESHOLDS, toolNamesFrom } from "../tells.ts";
+import { analyzeDraft, offerOwnWords, parseGate, plainGate, plainTell, productNameKey, senderFirstLines, signoffExtraLines, strangerQuoteLines, TELL_THRESHOLDS, toolNamesFrom } from "../tells.ts";
+import { exemptTermsFor } from "../draft/reader_facts.ts";
 import { Candidate } from "../schemas/argument.ts";
 import { promiseOverlap, promiseStems, statesPromise } from "../draft/tell_edit.ts";
 import { readerText } from "../draft/ledger.ts";
@@ -36,10 +37,15 @@ const NO_PROMISE_FORMATS = new Set(["order_form", "order_bump", "thank_you", "co
 const SENTENCE_SPLIT = /(?<=[.!?…]["”’)]?)\s+|\n+/;
 export const PROMISE_UNSTATED = "promise_unstated";
 
-/** A sentence that speaks to the reader: it holds "you" and does not open on the product's name. */
+/**
+ * A sentence that speaks to the reader: it holds "you" and does not open on the product's name. "The 24-hour website
+ * gets you..." opens on the name "24-hour website": a leading "the", "a" or "an" is read past, as productNameKey
+ * leaves it off the name.
+ */
 function readerSentence(sentence: string, names: string[]): boolean {
   const t = sentence.trim().replace(/^["“(]+/, "").toLowerCase();
-  return /\b(?:you|your|yours|yourself)\b/.test(t) && !names.some((n) => n && t.startsWith(n.toLowerCase()));
+  const opening = t.replace(/^(?:the|a|an)\s+/, "");
+  return /\b(?:you|your|yours|yourself)\b/.test(t) && !names.map(productNameKey).some((n) => n && (t.startsWith(n) || opening.startsWith(n)));
 }
 
 /**
@@ -89,7 +95,7 @@ export function promiseEarly(sections: Section[], spec: FormatSpec, promise: str
   const blocks = sections
     .filter((s) => s.section_id !== "first_comment")
     .flatMap((s) => s.blocks.filter((b) => !OFFER_BLOCK_TYPES.has(b.type) && (b.text?.trim() || b.items?.length)).map((b) => [b.text, ...(b.items ?? [])].join("\n")));
-  const lower = names.map((n) => n.toLowerCase());
+  const lower = names.map(productNameKey).filter(Boolean);
   let promiseAt = -1, productAt = -1, quote = "";
   for (let i = 0; i < blocks.length; i++) {
     const t = blocks[i];
@@ -110,7 +116,19 @@ export function promiseEarly(sections: Section[], spec: FormatSpec, promise: str
   };
 }
 
-export function flagsFromReport(report: MechanicalReport): Flag[] {
+/** A rule's name as a person reads it: "weakening_admission" is "Weakening admission". */
+function ruleWords(tell: string): string {
+  const t = plainTell(tell);
+  return t ? t[0].toUpperCase() + t.slice(1) : t;
+}
+
+/**
+ * The report as draft flags, each issue in plain words: the Flags tab prints an issue as stored, so it carries no rule
+ * id, no tier, no weight and no gate id (the stored report keeps all of them). `gateLines` are the sentences the
+ * sender gate and the stranger gate counted, and the sign-offs the sign-off gate counted, so a flag for one of those
+ * gates quotes the line it is about.
+ */
+export function flagsFromReport(report: MechanicalReport, gateLines: { sender?: string[]; stranger?: string[]; signoff?: string[] } = {}): Flag[] {
   const flags: Flag[] = [];
   const hasHigher = report.flags.some((f) => f.tier === 1 || f.tier === 2);
   for (const f of report.flags) {
@@ -125,13 +143,15 @@ export function flagsFromReport(report: MechanicalReport): Flag[] {
       severity: severity(f.tier),
       quote: f.examples[0] ?? null,
       rule: RULE,
-      issue: `${f.tell}: ${f.count} occurrence${f.count === 1 ? "" : "s"} (tier ${f.tier}, weight ${f.weight}). Fix: ${f.fix}`,
+      issue: `${ruleWords(f.tell)}: ${f.count} place${f.count === 1 ? "" : "s"}. Fix: ${f.fix}`,
       // the fix is guidance, not a line: offering it as a rewrite would paste it into the copy
       suggestedRewrite: null,
     });
   }
   for (const g of report.format_gate_failures) {
-    flags.push({ source: "mechanical", kind: "format_gate", severity: "high", quote: null, rule: "04-copy-standard §9", issue: `format hard gate failed: ${g}`, suggestedRewrite: null });
+    const metric = parseGate(g.replace(/\s*\(actual [^)]*\)\s*$/, ""))?.metric;
+    const quote = (metric === "sender_first" ? gateLines.sender?.[0] : metric === "stranger_quotes" ? gateLines.stranger?.[0] : metric === "signoff_extra" ? gateLines.signoff?.[0] : null) ?? null;
+    flags.push({ source: "mechanical", kind: "format_gate", severity: "high", quote, rule: "04-copy-standard §9", issue: plainGate(g), suggestedRewrite: null });
   }
   if (report.cadence_flag) {
     flags.push({ source: "mechanical", kind: "cadence_flat", severity: "low", quote: null, rule: RULE, issue: `sentence-length coefficient of variation ${report.cadence_cv} is under the format floor over 300+ words`, suggestedRewrite: "Vary sentence length: a three-word sentence after a long one." });
@@ -148,10 +168,12 @@ export const mechanicalStep: StepFn = async (ctx): Promise<StepResult<Mechanical
   await ctx.progress("Running mechanical passes");
 
   const sections = sectionsFromBlocks(draft.blocks);
-  // the offer's own words are exempt here exactly as in the tell edit, or the stack would loop revisions on them
-  const exemptTerms = exemptTermsFrom(ctx.offer?.name, ctx.brief?.product_name);
+  // the offer's own words are exempt here exactly as in the tell edit, or the stack would loop revisions on them; so
+  // is the reader's own state as the user gave it (a business "without a website" is a fact about him, not an admission)
+  const exemptTerms = exemptTermsFor(ctx);
+  const claims = ctx.claims ?? [];
   // the tools the comparative ledger rows name join the talking-tool rule's nouns, as in the tell edit
-  const report = MechanicalReport.parse(analyzeDraft(sections, ctx.format, { exemptTerms, toolNames: toolNamesFrom(ctx.claims ?? [], exemptTerms), productName: videoBriefOf(ctx.offer) ? null : ctx.brief?.product_name ?? ctx.offer?.name ?? null }));
+  const report = MechanicalReport.parse(analyzeDraft(sections, ctx.format, { exemptTerms, toolNames: toolNamesFrom(claims, offerOwnWords(exemptTerms)), productName: videoBriefOf(ctx.offer) ? null : ctx.brief?.product_name ?? ctx.offer?.name ?? null, claims }));
   // the piece says the argument's promise (rule 8): a draft that only describes the product, or says half a promise of
   // two results, carries a note to the revision with the line to rewrite. A note, not a hard fail: the match is on
   // words, and a piece that says the promise in other words never costs a review cycle for it
@@ -166,7 +188,7 @@ export const mechanicalStep: StepFn = async (ctx): Promise<StepResult<Mechanical
     const early = promiseEarly(sections, ctx.format, angle.success ? angle.data.promise : null, names);
     if (early) report.flags.push({ tier: 1, tell: PROMISE_EARLY, weight: 0, count: 1, examples: [early.quote], fix: early.note });
   }
-  const flags = flagsFromReport(report);
+  const flags = flagsFromReport(report, { sender: senderFirstLines(sections, ctx.format, exemptTerms), stranger: strangerQuoteLines(sections, ctx.format, claims), signoff: signoffExtraLines(sections, ctx.format, exemptTerms) });
 
   const verdict = report.hard_fail ? "HARD FAIL" : report.tell_score_per_300 >= TELL_THRESHOLDS.flag ? "FLAG" : "CLEAN";
   const summary = `Mechanical ${verdict}: tell score ${report.tell_score_per_300}/300w, ${report.flags.length} tell${report.flags.length === 1 ? "" : "s"}, ${report.format_gate_failures.length} gate failure${report.format_gate_failures.length === 1 ? "" : "s"}, FK ${report.fk_grade ?? "n/a"}, cadence CV ${report.cadence_cv ?? "n/a"}${report.cadence_flag ? " (flat)" : ""}, ${report.word_count} words`;

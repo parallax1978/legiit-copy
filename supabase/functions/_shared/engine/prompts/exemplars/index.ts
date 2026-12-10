@@ -10,6 +10,7 @@ import { EMAIL_EXEMPLARS } from "./email.ts";
 import { AD_EXEMPLARS } from "./ad.ts";
 import { VIDEO_EXEMPLARS } from "./video.ts";
 import { MESSAGE_EXEMPLARS } from "./message.ts";
+import { COLD_EMAIL_EXEMPLARS } from "./cold_email.ts";
 
 export interface Exemplar {
   master: string;
@@ -29,13 +30,25 @@ export const EXEMPLARS_BY_FAMILY: Partial<Record<FormatSpec["family"], readonly 
   message: MESSAGE_EXEMPLARS,
 };
 
+/** A piece studied for its format alone: it stands for no master's manner. */
+export type FormatExemplar = Omit<Exemplar, "master">;
+
+/**
+ * Formats whose pieces the writer studies in place of the family's. A cold email opens on the reader (docs/04
+ * Section 9), so a list email, with its story and its reason for writing, is never the piece it is shown.
+ */
+export const EXEMPLARS_BY_FORMAT: Partial<Record<FormatSpec["id"], readonly FormatExemplar[]>> = {
+  cold_email: COLD_EMAIL_EXEMPLARS,
+};
+
 export function exemplarsFor(family: FormatSpec["family"]): readonly Exemplar[] {
   return EXEMPLARS_BY_FAMILY[family] ?? [];
 }
 
 /** Every exemplar text, for the mechanical check's six-words-in-a-row rule. */
 export function allExemplarTexts(): string[] {
-  return Object.values(EXEMPLARS_BY_FAMILY).flatMap((xs) => (xs ?? []).flatMap((x) => [x.text, ...(x.first_comment ? [x.first_comment] : [])]));
+  const texts = (xs: readonly FormatExemplar[] | undefined) => (xs ?? []).flatMap((x) => [x.text, ...(x.first_comment ? [x.first_comment] : [])]);
+  return [...Object.values(EXEMPLARS_BY_FAMILY).flatMap(texts), ...Object.values(EXEMPLARS_BY_FORMAT).flatMap(texts)];
 }
 
 /** The exemplar in a master's manner for a family, else the nearest: the same master in another family. */
@@ -52,8 +65,17 @@ export function exemplarInManner(family: FormatSpec["family"], master: string): 
 /** How many whole pieces the writer reads per call: the piece's manner first, then the family's in file order. Keeps the prompt the same size as the library grows. */
 export const EXEMPLARS_SHOWN = 5;
 
-/** The exemplars as the writer reads them; the piece's manner leads when one is given, with its exemplar from another family when the family has none in it. */
-export function exemplarsText(family: FormatSpec["family"], pieceName: string, manner: string | null = null): string {
+/**
+ * The exemplars as the writer reads them; the piece's manner leads when one is given, with its exemplar from another
+ * family when the family has none in it. With `formatId`, a format that has pieces of its own is shown those and no
+ * other: its way in is the format's, so no master's piece leads.
+ */
+export function exemplarsText(family: FormatSpec["family"], pieceName: string, manner: string | null = null, formatId: FormatSpec["id"] | null = null): string {
+  const own = formatId ? EXEMPLARS_BY_FORMAT[formatId] ?? [] : [];
+  if (own.length) {
+    const pieces = own.slice(0, EXEMPLARS_SHOWN).map((x, i) => `--- ${i + 1}. The move: ${x.move}\n\n${x.text}`).join("\n\n");
+    return `HOW THIS KIND OF PIECE READS WHEN IT IS RIGHT (${pieceName.toLowerCase()}s from other trades, other products, every fact and every name theirs; study the moves, never reuse a sentence or a fact):\n\n${pieces}`;
+  }
   const xs = [...exemplarsFor(family)];
   const lead = manner ? exemplarInManner(family, manner) : null;
   const ordered: { exemplar: Exemplar; note: string }[] = [];

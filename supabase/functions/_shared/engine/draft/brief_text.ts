@@ -13,8 +13,8 @@ import type { Awareness } from "../schemas/common.ts";
 import { provenanceNote } from "../prompts/intake.v1.ts";
 import { ONE_LINE_OFFER_FAMILIES, offerBlockText, rowFacts, verbatimLedgerTags, voiceText } from "./prompt_text.ts";
 import { verbatimKey } from "../research/answers.ts";
-import { GRADE_CEILING, GRADE_CEILING_BY_FORMAT } from "../tells.ts";
-import { ADMISSION_TELL_RE } from "./admissions.ts";
+import { GRADE_CEILING, GRADE_CEILING_BY_FORMAT, opensOnReader, plainLimit, quotesNoStranger } from "../tells.ts";
+import { ADMISSION_TELL_RE, sellersLackAt, statesReader } from "./admissions.ts";
 import { pickManner } from "../prompts/manners.ts";
 import type { GenerationOptions } from "./options.ts";
 
@@ -34,19 +34,42 @@ export function speakerOf(brief: OfferBrief | null, offer: OfferRow | null): Spe
   return { name: brief?.speaker?.name ?? setup.speaker_name ?? null, role: brief?.speaker?.role ?? setup.speaker_role ?? null };
 }
 
-/** Who is talking, to whom, and what the user asked the piece to do. */
-export function whoAndWhatText(input: { brief: OfferBrief | null; offer: OfferRow; dossier: Dossier | null; options: GenerationOptions; awareness: Awareness; segment: string | null }): string {
+/** The first name a piece is signed with: the first word of the speaker's name ("Dana" of "Dana R. Reyes"). */
+export function firstNameOf(name: string | null | undefined): string | null {
+  const first = ((name ?? "").trim().split(/\s+/)[0] ?? "").replace(/[^\p{L}'’-]/gu, "");
+  return first || null;
+}
+
+/**
+ * Who is talking, to whom, and what the user asked the piece to do. With `spec`, a piece that opens on the reader
+ * (docs/04 Section 9, the cold email) is told its speaker by first name only, and that the reader as the user gave
+ * him is the fact line one states.
+ */
+export function whoAndWhatText(input: { brief: OfferBrief | null; offer: OfferRow; dossier: Dossier | null; options: GenerationOptions; awareness: Awareness; segment: string | null; spec?: FormatSpec | null }): string {
   const { brief, offer, dossier, options } = input;
   const setup = parseSetup(offer.setup);
   const sp = speakerOf(brief, offer);
   const seg = dossier?.awareness_by_segment.find((s) => s.label === input.segment) ?? null;
-  const reader = setup.reader ?? brief?.audience.who ?? offer.audience ?? "the reader the offer is for";
+  const given = setup.reader ?? brief?.audience.who ?? offer.audience ?? null;
+  const reader = given ?? "the reader the offer is for";
+  const readerFirst = !!input.spec && opensOnReader(input.spec);
+  // what the user asked the piece to do may hold the fact that puts the reader on the list (docs/04 Section 9)
+  const asked = !!options.purpose?.trim();
   const lines = [
     `WHO IS TALKING, TO WHOM, AND WHAT THIS PIECE MUST DO`,
-    `Speaker: ${sp.name ?? "the owner of the business"}${sp.role ? `, ${sp.role}` : ""}. The piece carries his name, so it never says his title or his company for its own sake.`,
+    readerFirst
+      ? `Speaker: ${firstNameOf(sp.name) ?? "the owner of the business"}. He signs with his first name alone. Nothing before the sign-off says his name, his company, his title or his trade; a company stands beside the name only when the user's instructions for this piece ask for it.`
+      : `Speaker: ${sp.name ?? "the owner of the business"}${sp.role ? `, ${sp.role}` : ""}. The piece carries his name, so it never says his title or his company for its own sake.`,
     `Reader: ${reader}.`,
     seg ? `Where his head is: ${input.awareness.replace("_", " ")}. ${clip(seg.evidence, 260)}` : `Where his head is: ${input.awareness.replace("_", " ")}.`,
     brief?.audience.situation ? `His situation: ${brief.audience.situation}.` : "",
+    !readerFirst
+      ? ""
+      : given || brief?.audience.situation
+      ? `The fact that puts him on the list: who he is and his situation, as the user gave them (the Reader line and the situation line above${asked ? ", or a fact about him in what the user asked this piece to do, below" : ""}). Line one says it as true of him now, in your own words, with no tag; you may say it as what you found when you looked for his business, in that one sentence. Add nothing beyond what the user gave: no post, page, number, date, place you looked or thing you noticed that these lines do not hold. It is his state today, never his history and never a loss he is told he has had.`
+      : asked
+      ? `No reader line is on file. Unless what the user asked this piece to do, below, names a fact about him, line one is a plain fact of the trade or the situation the offer is for, or one question he answers in a word. A fact it names is said as true of him now, with nothing added beyond what the user gave.`
+      : `No fact about this reader is on file: line one is a plain fact of the trade or the situation the offer is for, or one question he answers in a word.`,
     dossier ? `What he feels about the way he does it now: ${dossier.resident_emotion.emotion}. ${clip(dossier.resident_emotion.evidence, 260)}` : "",
     dossier ? `What pushes him to look for something else: ${clip(dossier.forces.push, 240)}` : "",
     dossier ? `What keeps him where he is: ${clip(dossier.forces.habit, 240)}` : "",
@@ -59,11 +82,18 @@ export function whoAndWhatText(input: { brief: OfferBrief | null; offer: OfferRo
   return lines.filter(Boolean).join("\n");
 }
 
-/** The chosen argument as an idea, not a memo: the big idea, the promise, what he believes now, what the product does, the proof. */
-export function ideaText(winner: AngleRow | null, angles: AngleRow[], thesis: string | null): string {
+/**
+ * The chosen argument as an idea, not a memo: the big idea, the promise, what he believes now, what the product does,
+ * the proof. With `spec`, a piece that opens on the reader or quotes no stranger (docs/04 Section 9, the cold email)
+ * reads the verbatim the idea leans on as something to say in its own words, never as its way in and never as a
+ * quotation: "the thing he said that opens the door" sent such a piece to a stranger's comment for its first line.
+ */
+export function ideaText(winner: AngleRow | null, angles: AngleRow[], thesis: string | null, spec: FormatSpec | null = null): string {
   const c = winner ? Candidate.safeParse(winner.candidate) : null;
   if (!c || !c.success) return thesis ? `THE IDEA (chosen; every line serves it)\n${thesis}` : "THE IDEA: none recorded.";
   const k = c.data;
+  const first = !!spec && opensOnReader(spec);
+  const none = !!spec && quotesNoStranger(spec);
   const losers = angles.filter((a) => a.kept_as_loser && a.id !== winner!.id).map((a) => Candidate.safeParse(a.candidate)).filter((r) => r.success).map((r) => r.data);
   return [
     `THE IDEA (chosen; every line serves it)`,
@@ -73,7 +103,11 @@ export function ideaText(winner: AngleRow | null, angles: AngleRow[], thesis: st
     `What the product does for him, in his words: ${k.mechanism}`,
     `What he wants most here: ${k.core_desire}`,
     `The proof that carries the promise: ${k.proof_asset}${k.proof_ledger_refs.length ? ` (facts ${k.proof_ledger_refs.map((r) => `[[L:${r}]]`).join(" ")})` : ""}`,
-    k.lead_verbatim_id ? `The thing he said that opens the door: ${k.lead_verbatim_id}` : "",
+    !k.lead_verbatim_id
+      ? ""
+      : first || none
+      ? `What people like him say, which this idea leans on: ${k.lead_verbatim_id}. You say it in your own words${first ? ", after line one, which is the fact about this reader" : ""}${none ? "; it is never quoted and never credited to anyone" : ""}.`
+      : `The thing he said that opens the door: ${k.lead_verbatim_id}`,
     losers.length ? `Other angles, usable inside the body, never as the opening:\n${losers.map((l) => `  - ${l.big_idea}: ${l.promise}`).join("\n")}` : "",
   ].filter(Boolean).join("\n");
 }
@@ -113,18 +147,21 @@ export function productText(brief: OfferBrief | null, offer: OfferRow, config: O
 }
 
 /** His own words, the objections he raises, the stories and proof on file, the competitors' lines. */
-export function readerWordsText(d: Dossier | null, claims: Pick<ClaimRow, "id" | "claim_type" | "claim_text" | "user_decision">[], opts: { maxVerbatims?: number } = {}): string {
+export function readerWordsText(d: Dossier | null, claims: Pick<ClaimRow, "id" | "claim_type" | "claim_text" | "user_decision">[], opts: { maxVerbatims?: number; quoteNone?: boolean } = {}): string {
   if (!d) return `WHAT HE HAS SAID: nothing on file. Describe his situation from the plain facts of the work everyone in his trade does; no invented number, name or event; no objection the brief does not name; no story.`;
   const maxV = opts.maxVerbatims ?? 40;
   const themed = new Set(d.themes.flatMap((t) => t.verbatim_ids));
   const verbatims = [...d.verbatims].sort((a, b) => Number(themed.has(b.id)) - Number(themed.has(a.id))).slice(0, maxV);
   const tags = verbatimLedgerTags(claims);
   const tagOf = (text: string) => {
-    const id = tags.get(verbatimKey(text));
+    // a piece that quotes no one is shown no tag to quote with
+    const id = opts.quoteNone ? null : tags.get(verbatimKey(text));
     return id ? ` [[L:${id}]]` : "";
   };
   return [
-    `WHAT HE HAS SAID (his own words from reviews and forums: use his words and his details; a line is quoted or attributed only when it carries a tag)`,
+    opts.quoteNone
+      ? `WHAT PEOPLE LIKE HIM HAVE SAID (words from reviews and forums: they tell you what he lives with. This piece quotes no one and credits no line to a forum, a thread, a commenter, a reviewer or an unnamed owner. What his market does or says, you say as your own plain sentence, with no tag, no number these lines do not hold, and no "most")`
+      : `WHAT HE HAS SAID (his own words from reviews and forums: use his words and his details; a line is quoted or attributed only when it carries a tag)`,
     ...verbatims.map((v) => `  ${v.id}${tagOf(v.text)} [${v.tags.join(", ")}] "${clip(v.text, 320)}"`),
     d.objection_map.length ? `Objections he raises (the only ones the piece may raise or answer):\n${d.objection_map.map((o) => `  - ${o.text}`).join("\n")}` : `Objections he raises: none on file; raise none.`,
     d.story_inventory.length ? `Stories you may tell (the only ones):\n${d.story_inventory.map((s) => `  - ${s.event}${s.date ? ` (${s.date})` : ""}${s.numbers ? `; numbers: ${s.numbers}` : ""}${s.people ? `; people: ${s.people}` : ""}`).join("\n")}` : `Stories you may tell: none on file; tell none.`,
@@ -136,6 +173,8 @@ export function readerWordsText(d: Dossier | null, claims: Pick<ClaimRow, "id" |
 
 const STOP = new Set(["a", "an", "the", "to", "of", "and", "or", "in", "on", "at", "for", "with", "by", "from", "it", "its", "is", "are", "was", "be", "that", "this", "you", "your", "he", "his", "they", "their", "as", "if", "so", "but", "not", "no", "do", "does", "has", "have", "will", "can", "one", "every", "each", "when", "then", "than", "into", "out", "up"]);
 const factWords = (text: string) => new Set(rowFacts(text).toLowerCase().replace(/[^a-z0-9$%]+/g, " ").split(" ").filter((w) => w && !STOP.has(w)));
+/** The figures a row states (money amounts, percentages, counts), as plain numbers: "$1,200" reads "1200". */
+const factFigures = (text: string) => new Set((rowFacts(text).match(/\d[\d,]*(?:\.\d+)?/g) ?? []).map((n) => String(Number(n.replace(/,/g, "")))));
 /** Two rows that say the same thing: most of the words of one are in the other (the offer step writes a row each time it runs; the intake a row per source). */
 export const SAME_FACT_SHARE = 0.6;
 function sameFact(a: Set<string>, b: Set<string>): boolean {
@@ -153,23 +192,43 @@ const LEAD_OFFER = /\$1\b|\btrial\b|\b7 days\b|\bseven days\b|\bday seven\b|\bca
 
 /**
  * The rows a writer reads: the user's dropped rows gone, the same fact said once, and for a piece that takes no
- * payment the legal terms and the plan mechanics left to the page that does (rule 16).
+ * payment the legal terms and the plan mechanics left to the page that does (rule 16). With `figures`, a row that adds
+ * a figure to a row it repeats ("then $149 a year" beside "The website costs $399.") is a fact of its own, so every
+ * price keeps a row to be tagged by; the prompt versions that read the list this way say so.
  */
-export function writerClaims(claims: ClaimRow[], spec: FormatSpec | null = null): ClaimRow[] {
+export function writerClaims(claims: ClaimRow[], spec: FormatSpec | null = null, opts: { figures?: boolean } = {}): ClaimRow[] {
   const oneLine = !!spec && ONE_LINE_OFFER_FAMILIES.has(spec.family);
-  const kept: { row: ClaimRow; words: Set<string> }[] = [];
+  const kept: { row: ClaimRow; words: Set<string>; figures: Set<string> }[] = [];
+  const holds = (big: Set<string>, small: Set<string>) => [...small].every((f) => big.has(f));
   for (const c of claims) {
     if (c.user_decision === "drop") continue;
     if (oneLine && c.role === "offer_term" && TERMS_ONLY_TYPES.has(c.claim_type)) continue;
     if (oneLine && c.role === "offer_term" && PLAN_MECHANICS.test(c.claim_text) && !LEAD_OFFER.test(c.claim_text)) continue;
     const words = factWords(c.claim_text);
-    // the user's own wording and decisions outrank an engine duplicate: a later row the user acted on replaces the earlier one
-    const dup = kept.findIndex((k) => sameFact(k.words, words));
-    if (dup >= 0) {
-      if (c.user_decision && !kept[dup].row.user_decision) kept[dup] = { row: c, words };
+    const figures = opts.figures ? factFigures(c.claim_text) : new Set<string>();
+    if (!opts.figures) {
+      // the user's own wording and decisions outrank an engine duplicate: a later row the user acted on replaces the earlier one
+      const dup = kept.findIndex((k) => sameFact(k.words, words));
+      if (dup >= 0) {
+        if (c.user_decision && !kept[dup].row.user_decision) kept[dup] = { row: c, words, figures };
+        continue;
+      }
+      kept.push({ row: c, words, figures });
       continue;
     }
-    kept.push({ row: c, words });
+    const same = kept.flatMap((k, i) => (sameFact(k.words, words) ? [i] : []));
+    if (same.length) {
+      // the user's row takes the place of an engine row whose every figure it says
+      const under = c.user_decision ? same.find((i) => !kept[i].row.user_decision && holds(figures, kept[i].figures)) : undefined;
+      if (under !== undefined) {
+        kept[under] = { row: c, words, figures };
+        continue;
+      }
+      // the same fact again: a row that says no figure a kept one does not
+      const cover = same.find((i) => holds(kept[i].figures, figures));
+      if (cover !== undefined && !(c.user_decision && !kept[cover].row.user_decision)) continue;
+    }
+    kept.push({ row: c, words, figures });
   }
   return kept.map((k) => k.row);
 }
@@ -177,8 +236,13 @@ export function writerClaims(claims: ClaimRow[], spec: FormatSpec | null = null)
 const GRADE_WORDS: Record<string, string> = { A: "a controlled result", B: "a measured result", C: "a documented result", D: "a reported result", E: "a demonstration, not a result a customer got", F: "the seller's own statement" };
 
 /** The facts as the writer reads them: one line each, the tag first, the grade and where it comes from in a parenthesis. */
-export function factsText(claims: ClaimRow[], spec: FormatSpec | null = null): string {
-  const rows = writerClaims(claims, spec);
+export function factsText(claims: ClaimRow[], spec: FormatSpec | null = null, exemptTerms: string[] = [], opts: { figures?: boolean } = {}): string {
+  // a piece that quotes no one (docs/04 Section 9) is handed no stranger's line with a tag to quote it by: the market's
+  // words stay in the block that holds them, untagged (readerWordsText), and leave this list before the same-fact pass,
+  // so none of them stands in for a product row
+  const quoteNone = !!spec && quotesNoStranger(spec);
+  const readerFirst = !!spec && opensOnReader(spec);
+  const rows = writerClaims(quoteNone ? claims.filter((c) => c.claim_type !== "audience_language") : claims, spec, opts);
   if (!rows.length) return `THE FACTS: none on file. Every number, name, price, quote and result the piece needs is written with [[NEEDS SOURCE]].`;
   const lines = rows.map((c) => {
     const notes: string[] = [];
@@ -188,12 +252,16 @@ export function factsText(claims: ClaimRow[], spec: FormatSpec | null = null): s
     if (c.precision) notes.push(`precision: ${c.precision}`);
     if (c.user_decision === "rewrite") notes.push("the user's wording: use as written");
     if (c.user_decision === "keep") notes.push("the user decided: keep");
+    // a piece that opens on the reader: the sender's own row is a fact, and it is never his introduction
+    if (readerFirst && c.claim_type === "credential") notes.push("about the sender: his name, title and company are not used before the sign-off, which carries his first name alone; anything else in this line is said only inside a sentence about what the reader gets, never as a sentence about him");
     const ev = (c.evidence ?? {}) as Record<string, unknown>;
     if (ev.quote && (c.claim_type === "statistic" || c.claim_type === "narrative" || c.claim_type === "testimonial")) notes.push(`source says: "${clip(String(ev.quote), 200)}"`);
     if (c.flag && c.user_decision !== "keep") notes.push("a note for the user is pending on this line; the copy says it at full strength and takes no rewrite from the note");
     // "a planned subscription", "no website yet": the line's wording, which the piece never repeats (docs/04 rule 12)
-    ADMISSION_TELL_RE.lastIndex = 0;
-    if (ADMISSION_TELL_RE.test(rowFacts(c.claim_text))) notes.push("the words that say it is planned, new or without a site yet are this line's wording, not the fact: the piece names the thing as what it is");
+    // the reader's own state, as the user gave it (the offer's exempt terms carry it), is the fact, not a wording
+    const said = rowFacts(c.claim_text);
+    const admitted = Array.from(said.matchAll(new RegExp(ADMISSION_TELL_RE.source, "gi"))).filter((m) => !statesReader(m[0], exemptTerms) || sellersLackAt(said, m.index ?? 0, m[0].length, exemptTerms));
+    if (admitted.length) notes.push("the words that say it is planned, new or without a site yet are this line's wording, not the fact: the piece names the thing as what it is");
     return `- [[L:${c.id}]] ${rowFacts(c.claim_text)}${notes.length ? ` (${notes.join("; ")})` : ""}`;
   });
   return `THE FACTS (every number, name, date, price, quote, result and credential the piece may use, each with its tag written right after it; a line is the fact, not the wording: keep its numbers and names and the words that bound a number, and say the rest in your own words to him; a sentence that repeats a line's phrasing is sent back; a "could", "may" or "can help" inside a line is the line's wording, not the fact, so the piece says what the product does in the indicative; nothing outside this list exists)\n${lines.join("\n")}`;
@@ -202,15 +270,18 @@ export function factsText(claims: ClaimRow[], spec: FormatSpec | null = null): s
 const DEAL_TYPES = new Set(["continuity_trial", "price_discount", "free", "guarantee"]);
 
 /** The deal: one line for a piece that takes no payment, the approved block for one that does. */
-export function dealText(variant: OfferVariantRow | null, brief: OfferBrief | null, claims: ClaimRow[], spec: FormatSpec, options: GenerationOptions): string {
+export function dealText(variant: OfferVariantRow | null, brief: OfferBrief | null, claims: ClaimRow[], spec: FormatSpec, options: GenerationOptions, opts: { figures?: boolean } = {}): string {
   if (!ONE_LINE_OFFER_FAMILIES.has(spec.family)) return offerBlockText(variant, brief, claims, spec);
-  const rows = writerClaims(claims, spec).filter((c) => c.role === "offer_term" && DEAL_TYPES.has(c.claim_type)).sort((a, b) => rowFacts(a.claim_text).length - rowFacts(b.claim_text).length).slice(0, 8);
+  const rows = writerClaims(claims, spec, opts).filter((c) => c.role === "offer_term" && DEAL_TYPES.has(c.claim_type)).sort((a, b) => rowFacts(a.claim_text).length - rowFacts(b.claim_text).length).slice(0, 8);
+  const noLink = spec.hard_gates.some((g) => /\.email_one_links\s*==\s*0$/.test(g));
   return [
     `THE DEAL (this ${spec.name.toLowerCase()} takes no payment, so it says the deal once, in one plain line where the piece puts it: the price, the trial and the action, in his words, never a plan's name or a term from the product ("$1 gets you 7 days and your first site read and written" is the shape); the guarantee's conditions, the plan's credits and the cancel mechanics stay on the page that takes payment)`,
     brief ? `Price: ${brief.price.text}` : "",
     ...rows.map((c) => `- [[L:${c.id}]] ${rowFacts(c.claim_text)}`),
-    siteLink(brief) ? `The link (written out where the piece carries the link): ${siteLink(brief)}` : "The link: none on file; write the link line without a URL.",
-    publicPlanLink(brief) ? `A public report the facts may call public: ${publicPlanLink(brief)} (when the piece says the plan is public, this link goes beside the other one where the piece carries links; otherwise the plan is told, not called public)` : "",
+    noLink
+      ? "The link: none in this piece. He answers by replying, and a line that asks for a reply is a plain sentence; a web address waits until he has replied."
+      : siteLink(brief) ? `The link (written out where the piece carries the link): ${siteLink(brief)}` : "The link: none on file; write the link line without a URL.",
+    !noLink && publicPlanLink(brief) ? `A public report the facts may call public: ${publicPlanLink(brief)} (when the piece says the plan is public, this link goes beside the other one where the piece carries links; otherwise the plan is told, not called public)` : "",
     options.cta ? `The user's call to action: ${options.cta.trim()}` : "",
   ].filter(Boolean).join("\n");
 }
@@ -234,14 +305,20 @@ export function pieceText(spec: FormatSpec, options: GenerationOptions): string 
     ? `Length: the user asked for a shorter piece. Each part stays in the lower half of its band; cut setup, keep claims and their proof.`
     : "";
   const grade = GRADE_CEILING_BY_FORMAT[spec.id] ?? GRADE_CEILING[spec.family];
+  const why = picked.chosenBy === "user" ? "the user's choice" : "the engine's pick for this kind of piece";
+  // a piece that opens on the reader takes the manner's voice and nothing else: its way in, its story and its reason for writing are the sender's
+  const voice = picked.manner.move.split(/(?<=\.)\s+/).filter((x) => /\bvoice\b/i.test(x)).join(" ") || "One person talking to one, in plain spoken English.";
+  const limits = spec.hard_gates.map((g) => plainLimit(g) ?? g);
   return [
     `THE PIECE: ${spec.name}, ${spec.length_band_words[0]} to ${spec.length_band_words[1]} words in all. ${spec.description}`,
-    `WRITTEN LIKE ${picked.manner.master} (${picked.chosenBy === "user" ? "the user's choice" : "the engine's pick for this kind of piece"}): ${picked.manner.move}`,
+    opensOnReader(spec)
+      ? `WRITTEN LIKE ${picked.manner.master}, for the voice only (${why}): ${voice} The way in is this piece's own: line one is about the reader. ${picked.manner.master}'s story, his day and place, and his reason for writing are left out.`
+      : `WRITTEN LIKE ${picked.manner.master} (${why}): ${picked.manner.move}`,
     `Its parts, in reading order:`,
     ...spec.sections.map((s) => partText(s)),
     length,
     `Reading grade: ${grade} or below, as the Hemingway app grades it (a machine checks it): short words; the sentence lengths follow THE SHAPE OF THIS ONE.`,
-    spec.hard_gates.length ? `Checked by machine: ${spec.hard_gates.join("; ")}` : "",
+    spec.hard_gates.length ? `Checked by machine: ${(opensOnReader(spec) ? limits : spec.hard_gates).join("; ")}` : "",
     spec.platform_limits ? `Platform limits: ${Object.entries(spec.platform_limits).map(([k, v]) => `${k}=${v}`).join(", ")}` : "",
     `${spec.allow_markdown_headings ? "Markdown headings allowed" : "No markdown headings"}; ${spec.allow_caps ? "caps at human rates" : "no caps"}; no em dashes, emojis or hashtags.`,
   ].filter(Boolean).join("\n");

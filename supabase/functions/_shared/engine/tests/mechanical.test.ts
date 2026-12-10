@@ -58,7 +58,9 @@ Deno.test("mechanical step maps tiers to severities and gate failures to format_
   const medium = flags.find((f) => f.kind === "thats_why_we_built");
   assertEquals(medium?.severity, "medium");
   const gate = flags.find((f) => f.kind === "format_gate");
-  assert(gate && gate.severity === "high" && gate.issue.includes("email.links<=1") && gate.rule === "04-copy-standard §9");
+  // the flag is a plain sentence for the Flags tab; the stored report keeps the machine form
+  assert(gate && gate.severity === "high" && gate.issue === "One message carries 2 links; this format carries 1 at most." && gate.rule === "04-copy-standard §9");
+  assert(report.format_gate_failures.some((g) => g.startsWith("email.links<=1")));
   assert(res.summary.startsWith("Mechanical HARD FAIL"));
 });
 

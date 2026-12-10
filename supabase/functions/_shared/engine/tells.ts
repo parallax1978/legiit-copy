@@ -29,7 +29,7 @@ import type { FormatId } from "./schemas/common.ts";
 import { LEDGER_TAG, NEEDS_SOURCE_TAG } from "./schemas/common.ts";
 import { FORMATS, sectionBaseId, sectionItemIndex } from "./formats/index.ts";
 import { draftWordCount } from "./render.ts";
-import { ADMISSION_TELL_RE } from "./draft/admissions.ts";
+import { ADMISSION_TELL_RE, READER_STATE, keepsReaderState, readerStatesIn, sellersLackAt, statesReader } from "./draft/admissions.ts";
 import { itemShape, leadSectionId } from "./draft/plan.ts";
 import * as STANDARD_TEXT from "./prompts/standard.ts";
 import { allExemplarTexts } from "./prompts/exemplars/index.ts";
@@ -534,8 +534,9 @@ export const TELLS: TellRule[] = [
     // rule 12: a weakening admission about the product or its example, when the claim stays true without it
     tier: 1, name: "weakening_admission", weight: 4, scope: "all", owner: {},
     regex: new RegExp(ADMISSION_TELL_RE.source, "gi"),
-    example: "Pull Shot Coffee, a planned espresso bean subscription with no website yet.",
-    fix: "Cut the admission and keep the claim at full strength: \"Pull Shot Coffee, an espresso bean subscription.\" (rule 12)",
+    example: "The shop, a planned bean subscription with no website yet.",
+    fix: "Cut the words that say the product, its example or its maker is planned, not launched, or without a site, customers or results yet, and name the thing as what it is, at full strength (rule 12).",
+    note: "A phrase that states the reader's own state as the user gave it (\"Local business owner without a website\") is the fact that puts him on the list, not an admission: the offer's exempt terms carry it (readerStateTerms) and it is not counted.",
   },
   {
     tier: 1, name: "legal_boilerplate", weight: 4, scope: "all", owner: { words: true }, skip_block_types: ["disclosure"],
@@ -1113,6 +1114,82 @@ export function exemptTermsFrom(...names: (string | null | undefined)[]): string
   return Array.from(out);
 }
 
+/**
+ * Marks an exempt term that is a word of the reader's own description as the user gave it ("readerword:office"),
+ * beside the offer's own words. An opening made only of those words states the fact that puts the reader on the list
+ * (docs/04 Section 9, the owner's rule of 2026-12-10), so tell 14 does not read it as his history told back to him.
+ */
+export const READER_WORD = "readerword:";
+/** Words that carry no fact of their own in a line about the reader's state. */
+const READER_FILLER = new Set("still yet now today currently also already own".split(" "));
+
+/** The content words of the reader's description (who he is, his situation), as marked exempt terms. */
+export function readerWordTerms(...facts: (string | null | undefined)[]): string[] {
+  const out = new Set<string>();
+  for (const f of facts) for (const w of (f ?? "").toLowerCase().match(/[a-z][a-z'’-]*/g) ?? []) if (!STOP_WORDS.has(w)) out.add(READER_WORD + stem(w));
+  return Array.from(out);
+}
+
+/**
+ * Marks an exempt term that is one of the offer's own money amounts ("amount:399"), from its price, its terms and its
+ * offer-term rows. A first sentence whose amounts are all the offer's own says the price to the reader as his terms
+ * ("You pay $399 for the site and its hosting."), not a habit of his, so tell 14 does not read it as his life told back
+ * to him. A sentence with any other figure in it ("You pay $200 a month for a tool you open twice.") still counts.
+ */
+export const OFFER_AMOUNT = "amount:";
+/** A money amount: a currency sign before the figure, or a currency word after it. */
+const MONEY_RE = /[$£€]\s?(\d[\d,]*(?:\.\d+)?)|\b(\d[\d,]*(?:\.\d+)?)\s?(?:dollars|usd|euros?|eur|pounds|gbp)\b/gi;
+
+/** The money amounts in a text, as plain numbers ("$1,200.00" reads "1200"). */
+export function moneyAmountsIn(text: string | null | undefined): string[] {
+  const out: string[] = [];
+  for (const m of (text ?? "").matchAll(MONEY_RE)) {
+    const v = Number((m[1] ?? m[2] ?? "").replace(/,/g, ""));
+    if (Number.isFinite(v)) out.push(String(v));
+  }
+  return out;
+}
+
+/** The offer's own money amounts, as marked exempt terms. */
+export function offerAmountTerms(...texts: (string | null | undefined)[]): string[] {
+  return Array.from(new Set(texts.flatMap((t) => moneyAmountsIn(t)).map((a) => OFFER_AMOUNT + a)));
+}
+
+/**
+ * Marks for the people a piece that opens on the reader names (docs/04 Section 9), beside the offer's own words: the
+ * reader's business or name as the user gave it in what he asked for ("readername:Rise Bakery"), the sender's first
+ * name ("senderfirst:Chris"), his other names and his company ("sendername:Walker", "sendername:Superstar SEO"), and
+ * what the user asked the sign-off to carry beside the first name ("signoff:Superstar SEO"). Kept as written, with
+ * their capitals: the sender gate and the sign-off gate read them as names.
+ */
+export const READER_NAME = "readername:";
+export const SENDER_FIRST = "senderfirst:";
+export const SENDER_NAME = "sendername:";
+export const SIGNOFF_ALSO = "signoff:";
+const MARKS = [READER_STATE, READER_WORD, OFFER_AMOUNT, READER_NAME, SENDER_FIRST, SENDER_NAME, SIGNOFF_ALSO];
+const isMarked = (t: string) => MARKS.some((m) => t.startsWith(m));
+
+/** The offer's own words among the exempt terms: the marked terms are facts about the reader or the price, not names of what it sells. */
+export function offerOwnWords(exemptTerms: string[]): string[] {
+  return exemptTerms.filter((t) => !isMarked(t));
+}
+
+/** The exempt terms as the detector reads them: the offer's words stemmed, the marked terms as they are. */
+function exemptSet(exemptTerms: string[]): Set<string> {
+  return new Set(exemptTerms.map((t) => (isMarked(t) ? t : stem(t))));
+}
+
+/** The offer's own amounts among the detector's exempt terms, as plain numbers. */
+function offerAmountsOf(exempt: Set<string> | null): string[] {
+  return exempt ? Array.from(exempt).filter((t) => t.startsWith(OFFER_AMOUNT)).map((t) => t.slice(OFFER_AMOUNT.length)) : [];
+}
+
+/** A sentence made only of the reader's own description: every content word is one the user gave about him. */
+function readerWordsOnly(sentence: string, exempt: Set<string>): boolean {
+  const words = (sentence.toLowerCase().match(/[a-z][a-z'’-]*/g) ?? []).filter((w) => !STOP_WORDS.has(w) && !READER_FILLER.has(w));
+  return words.length > 0 && words.every((w) => exempt.has(READER_WORD + stem(w)));
+}
+
 /** A match made only of the offer's own words ("landscape lighting" for a landscaper): one content word or more, every one an offer term. */
 function offerWordsOnly(match: string, exempt: Set<string>): boolean {
   if (!exempt.size) return false;
@@ -1203,7 +1280,11 @@ const MATERIAL_RE = /\b(?:porcelain|ceramic|composite|wood(?:en)?|oak|walnut|map
  * Matches in the literal sense, not the tell: "runs quietly at 24 dB" is about sound; "kids dressed as superheroes",
  * "a porcelain veneer" and "a cardiac stress test" are what they say.
  */
-const LITERAL_SENSE: Record<string, (sentence: string, match: string, before: string, text: string) => boolean> = {
+const LITERAL_SENSE: Record<string, (sentence: string, match: string, before: string, text: string, exempt: Set<string>) => boolean> = {
+  // the reader's own state, as the user gave it, is the fact that puts him on the list: rule 12 is about the product,
+  // so a lack the clause gives the seller still counts ("We have no website yet."); one in a clause about the reader,
+  // with the seller as the one who looked, does not ("We found no website for your business.")
+  weakening_admission: (sentence, match, before, _text, exempt) => statesReader(match, exempt) && !sellersLackAt(sentence, before.length, match.length, exempt),
   quietly: (sentence) => !/\bin the background\b|\bbehind the scenes\b/i.test(sentence) && (SOUND_NEAR_QUIETLY_RE.test(sentence) || OPERATES_QUIETLY_RE.test(sentence)),
   pressure_test: (sentence, match, _b, text) => /\bstress[- ]?test/i.test(match) && (MEDICAL_TEST_RE.test(text) || LOAD_TEST_RE.test(sentence)),
   disguise_frame: (sentence, match, before) =>
@@ -1255,7 +1336,7 @@ function scanOwnerRules(rules: TellRule[], texts: string[], exempt: Set<string>,
         const literal = LITERAL_SENSE[rule.name];
         if (literal) {
           const { sentence, before } = sentenceAround(t, at, end);
-          if (literal(sentence, lead, before, t)) continue;
+          if (literal(sentence, lead, before, t, exempt)) continue;
         }
         // a rule with a wildcard tail claims only its fixed head, so a tell inside the tail still counts on its own
         const head = CLAIM_WORDS[rule.name] ? (new RegExp(`^(?:\\S+\\s+){0,${CLAIM_WORDS[rule.name] - 1}}\\S+`).exec(lead)?.[0] ?? lead) : lead;
@@ -1648,9 +1729,16 @@ function youPastOpen(hook: string): string | null {
   return m && isPast(m.groups?.verb ?? "") ? m[0] : null;
 }
 
-function youPresentSceneOpen(hook: string): string | null {
+/** A sentence that holds a money amount, every one of them the offer's own: the price said to the reader as his terms. */
+function offerPriceOnly(s1: string, offerAmounts: string[]): boolean {
+  if (!offerAmounts.length) return false;
+  const amounts = moneyAmountsIn(s1);
+  return amounts.length > 0 && amounts.every((a) => offerAmounts.includes(a));
+}
+
+function youPresentSceneOpen(hook: string, offerAmounts: string[] = []): string | null {
   const s1 = firstSentenceOf(hook);
-  if (TIME_ANCHOR_RE.test(s1) || transactional(s1)) return null;
+  if (TIME_ANCHOR_RE.test(s1) || transactional(s1) || offerPriceOnly(s1, offerAmounts)) return null;
   return YOU_PRESENT_RE.exec(s1)?.[0] ?? null;
 }
 
@@ -1660,9 +1748,12 @@ function ifSceneOpen(hook: string): string | null {
   return IF_SCENE_RE.exec(s1)?.[0] ?? null;
 }
 
-/** R1 on the hook (line 1 capped at three sentences): what matched, or null. */
-export function readerSceneOpener(hook: string): string | null {
-  return youPastOpen(hook) || youPresentSceneOpen(hook) || ifSceneOpen(hook) || null;
+/**
+ * R1 on the hook (line 1 capped at three sentences): what matched, or null. `offerAmounts` are the offer's own money
+ * amounts as plain numbers: a present-tense first sentence whose amounts are all among them is the price, not a scene.
+ */
+export function readerSceneOpener(hook: string, opts: { offerAmounts?: string[] } = {}): string | null {
+  return youPastOpen(hook) || youPresentSceneOpen(hook, opts.offerAmounts) || ifSceneOpen(hook) || null;
 }
 
 // ---- closing_verdict (R2): the verdict that closes line 1
@@ -1760,10 +1851,23 @@ export const OPENING_TELLS: readonly OpeningTell[] = ["reader_scene_opener", "cl
  * unintroduced-product rules, and "the number" has too many plain uses ("before the number finished printing").
  */
 const UNNAMED_RE = /\b(?:the|your|that|this|those|these) (?:(?:last|latest|same|whole|old|new|first|next|current|usual|monthly|weekly) )?(?:lists?|ten pages|top ten)\b(?! of\b)(?!['’]s)(?!\s+(?:that|which|already|ranking|sitting|on page one|on the first page|google|ahrefs|semrush|it gives|your (?:keyword )?tool))/gi;
+/**
+ * The product's name as the checks look for it in copy, in lower case. A name given with "the", "a", "an" or "your" in
+ * front ("the 24-hour website") is looked for without that word, so copy that says "a 24-hour website" or "your
+ * 24-hour website" still says the name. When one word would be left ("The System"), the name keeps its first word, or
+ * "your system" would count as the name.
+ */
+export function productNameKey(name: string | null | undefined): string {
+  const full = (name ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  const rest = full.replace(/^(?:the|a|an|your) /, "");
+  return rest !== full && rest.includes(" ") ? rest : full;
+}
+
 /** Words that name the thing: the offer's own tool names (the caller's), the trade's plain names and the product. */
 function namesTheThing(before: string, toolNames: string[], productName: string | null): boolean {
   const t = before.toLowerCase();
-  if (productName && t.includes(productName.toLowerCase())) return true;
+  const name = productNameKey(productName);
+  if (name && t.includes(name)) return true;
   if (/\bkeyword (?:lists?|tools?|research|export)\b|\bseo tools?\b|\bresearch tools?\b|\b(?:ahrefs|semrush|ubersuggest|moz|google)\b|\bpage one\b|\bfirst page of google\b|\btop (?:ten|10) (?:results?|pages)\b/.test(t)) return true;
   return toolNames.some((n) => n && t.includes(n.toLowerCase()));
 }
@@ -1790,12 +1894,12 @@ export interface OpeningMatch {
 /**
  * measure.py's four rules on one opening, given as its lines from line 1 on (normalized text): R1 and R2 on line 1
  * capped at three sentences, R3 on lines 1-5, R4 on lines 1-3. With `all`, every R3 sentence and every R4 line is
- * returned, not only the first.
+ * returned, not only the first. `offerAmounts` (the offer's own money amounts) reach R1's price exemption.
  */
-export function openingMatches(lines: string[], opts: { toolNames?: string[]; all?: boolean; productName?: string | null } = {}): OpeningMatch[] {
+export function openingMatches(lines: string[], opts: { toolNames?: string[]; all?: boolean; productName?: string | null; offerAmounts?: string[] } = {}): OpeningMatch[] {
   const out: OpeningMatch[] = [];
   const hook = openingHook(lines[0] ?? "");
-  const r1 = readerSceneOpener(hook);
+  const r1 = readerSceneOpener(hook, { offerAmounts: opts.offerAmounts });
   if (r1) out.push({ tell: "reader_scene_opener", line: 0, match: r1, at: -1, first: true });
   const r2 = closingVerdict(hook);
   if (r2) out.push({ tell: "closing_verdict", line: 0, match: r2, at: -1, first: true });
@@ -1827,7 +1931,7 @@ export function openingMatches(lines: string[], opts: { toolNames?: string[]; al
     }
     before += " " + ln;
   });
-  const name = (opts.productName ?? "").trim().toLowerCase();
+  const name = productNameKey(opts.productName);
   if (name) {
     let seenName = false;
     let pointed = 0;
@@ -1943,13 +2047,16 @@ interface OpeningHit {
   counted: boolean;
 }
 
-function openingHits(units: Unit[], spec: FormatSpec, toolNames: string[], productName: string | null = null): OpeningHit[] {
+function openingHits(units: Unit[], spec: FormatSpec, toolNames: string[], productName: string | null = null, exempt: Set<string> | null = null): OpeningHit[] {
   const out: OpeningHit[] = [];
   const owned = ownerRegexRules(spec);
   for (const o of openingsOf(units, spec)) {
     const lines = o.lines.map((i) => openingLine(units[i]));
-    for (const m of openingMatches(lines.map((l) => l.text), { toolNames, all: true, productName })) {
+    for (const m of openingMatches(lines.map((l) => l.text), { toolNames, all: true, productName, offerAmounts: offerAmountsOf(exempt) })) {
       const l = lines[m.line];
+      // in a piece that opens on the reader (docs/04 Section 9), the reader as the user described him, said back as his
+      // state now, is the fact that puts him on the list; every other format reads tell 14 as it always has
+      if (m.tell === "reader_scene_opener" && exempt && opensOnReader(spec) && readerWordsOnly(firstSentenceOf(openingHook(l.text)), exempt)) continue;
       const from = m.at >= 0 ? m.at : l.text.indexOf(m.match);
       const example = from < 0 || !m.match.length
         ? trimExamples([m.match])[0]
@@ -1966,9 +2073,9 @@ function openingHits(units: Unit[], spec: FormatSpec, toolNames: string[], produ
  * The opening tells of a draft for the tell edit: every line the four rules flag, on its block, with the opening's
  * line 1 and whether the hit is the one the detector counts (the rule's first in that opening).
  */
-export function openingTellsIn(sections: Section[], spec: FormatSpec, opts: { toolNames?: string[]; productName?: string | null } = {}): { tell: OpeningTell; blockId: string; opening: string; piece: string; match: string; example: string; counted: boolean }[] {
+export function openingTellsIn(sections: Section[], spec: FormatSpec, opts: { toolNames?: string[]; productName?: string | null; exemptTerms?: string[] } = {}): { tell: OpeningTell; blockId: string; opening: string; piece: string; match: string; example: string; counted: boolean }[] {
   const units = unitsOf(sections);
-  return openingHits(units, spec, opts.toolNames ?? [], opts.productName ?? null).map((h) => ({ tell: h.tell, blockId: units[h.unit].blockId, opening: units[h.opening].blockId, piece: h.piece, match: h.match, example: h.example, counted: h.counted }));
+  return openingHits(units, spec, opts.toolNames ?? [], opts.productName ?? null, opts.exemptTerms ? exemptSet(opts.exemptTerms) : null).map((h) => ({ tell: h.tell, blockId: units[h.unit].blockId, opening: units[h.opening].blockId, piece: h.piece, match: h.match, example: h.example, counted: h.counted }));
 }
 
 /** The nouns after which the word before is a metric's name ("difficulty number", "volume column"). */
@@ -2116,7 +2223,7 @@ function detectTells(units: Unit[], spec: FormatSpec, words: number, exemptTerms
   // a display line that is one quotation with no source is the copy's own words in quote marks: it is scanned
   const ownerTexts = ownerUnits.map((u) => (u.kind === "display" && !u.tagged && WHOLE_QUOTE_RE.test(u.text) ? u.text : blankQuotes(u.text)));
   const ownerOriginals = ownerUnits.map((u) => u.text);
-  const exempt = new Set(exemptTerms.map(stem));
+  const exempt = exemptSet(exemptTerms);
   const ownerScan = scanOwnerRules(TELLS.filter((r) => quoteExempt(r) && r.regex && (!r.families || r.families.includes(spec.family))), ownerTexts, exempt, ownerOriginals, ownerUnits.map((u) => u.kind === "display"), ownerUnits.map((u) => u.type), ownerUnits.map((u) => u.kind === "item"));
   const questions = selfAnsweredQuestions(ownerUnits.map((u, i) => ({ ...u, text: ownerTexts[i] })));
   const pieces = ownerUnits.map((u) => pieceOf(u, spec));
@@ -2134,7 +2241,7 @@ function detectTells(units: Unit[], spec: FormatSpec, words: number, exemptTerms
   const longMatches = ownerUnits.map((u, i) => (!longOn || u.kind === "display" || u.type === "testimonial" || u.type === "disclosure") ? [] : (blankQuotes(ownerTexts[i]).match(LONG_WORD_RE) ?? []).map((m) => m.toLowerCase()));
   const longPerText = longMatches.map((m) => m.length);
   // the opening's four rules: each counts once per opening (as measured), on the text its first match is in
-  const opening = opts.openings === false ? [] : openingHits(units, spec, opts.toolNames ?? [], opts.productName ?? null);
+  const opening = opts.openings === false ? [] : openingHits(units, spec, opts.toolNames ?? [], opts.productName ?? null, exempt);
   const ownerAt = new Map(ownerUnits.map((u, i) => [u, i] as const));
   const openingPerText = new Map<string, number[]>(OPENING_TELLS.map((t) => [t, ownerUnits.map(() => 0)]));
   for (const h of opening) {
@@ -2282,7 +2389,7 @@ function detectTells(units: Unit[], spec: FormatSpec, words: number, exemptTerms
         stackByPiece.set(piece, (stackByPiece.get(piece) ?? 0) + excess);
       }
       if (count <= 0) continue;
-      push({ tier: r.tier, tell: r.name, weight: r.weight, count, examples: h.examples, fix: r.fix });
+      push({ tier: r.tier, tell: r.name, weight: r.weight, count, examples: h.examples, fix: fixFor(r.name, spec, r.fix) });
       continue;
     }
 
@@ -2294,7 +2401,7 @@ function detectTells(units: Unit[], spec: FormatSpec, words: number, exemptTerms
     const threshold = densityThreshold(r, spec);
     const excess = threshold === undefined ? count : count - densityAllowance(threshold, words);
     if (excess <= 0) continue;
-    push({ tier: r.tier, tell: r.name, weight: r.weight, count: excess, examples: h.examples, fix: r.fix });
+    push({ tier: r.tier, tell: r.name, weight: r.weight, count: excess, examples: h.examples, fix: fixFor(r.name, spec, r.fix) });
   }
 
   // Tier 3 never scores alone.
@@ -2330,11 +2437,28 @@ interface MetricCtx {
   spec: FormatSpec;
   /** the product's name, for the metrics that read where it first appears; null when the caller has none */
   productName: string | null;
+  /** the ledger rows' types by id, for the metrics that read what a quotation's tag points at; empty when the caller has none */
+  claimTypes: Map<string, string>;
+  /** the reader's and the sender's names from the offer's marked exempt terms, for the sender and sign-off gates; null when the caller has none */
+  people: GatePeople | null;
 }
 type MetricValue = number | boolean | null;
+/** A ledger row as a gate reads it: its id and its type. */
+export interface GateClaim {
+  id: string;
+  claim_type?: string | null;
+}
 interface MetricDef {
   kind: "item" | "aggregate" | "advisory";
   note: string;
+  /**
+   * The limit as a person reads it, never an id or a section name: a noun phrase for a count ("form fields"), or a
+   * whole sentence for a rule with no number ("A headline is set all in capitals."). `note` is what the writer and the
+   * reviewers read.
+   */
+  plain?: string;
+  /** For a share of the piece: the part it measures, said to a person ("The close"). */
+  share?: string;
   /** True when the metric is meaningful on raw paragraphs (no block types); analyzeText evaluates only these. */
   text?: boolean;
   compute: (c: MetricCtx) => MetricValue;
@@ -2368,6 +2492,23 @@ function linksIn(sections: Section[]): number {
     else n += urlsIn(textOf(block));
   }
   return n;
+}
+/**
+ * Links a reader can follow: a web address or a markdown link in any block's text, and a cta or button block that
+ * carries a link target of its own (meta.href, meta.url or meta.link). A line that asks for a reply is not a link.
+ */
+function realLinksIn(sections: Section[]): number {
+  let n = 0;
+  for (const { block } of blocks(sections)) {
+    const inText = urlsIn(textOf(block));
+    const target = LINK_BLOCKS.has(block.type) && [block.meta?.href, block.meta?.url, block.meta?.link].some((v) => typeof v === "string" && v.trim().length > 0);
+    n += inText || (target ? 1 : 0);
+  }
+  return n;
+}
+/** A section that is a piece of its own whatever its suffix (a cold email's follow-up): measured on its own, never with email one. */
+function ownPiece(s: Section, spec: FormatSpec): boolean {
+  return !!spec.piece_sections?.includes(sectionBaseId(s.section_id));
 }
 function maxChars(bs: { block: Block }[]): number | null {
   if (!bs.length) return null;
@@ -2403,20 +2544,663 @@ function normalise(t: string): string {
   return clean(t).toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * What an `item` metric is measured on: each item of the draft, in order, with a section that is a piece of its own
+ * (a cold email's follow-up, suffixed or not) as a target after them. Email one is never counted with its follow-ups.
+ */
+function gateTargets(sections: Section[], spec: FormatSpec): Section[][] {
+  const byKey = new Map<string, Section[]>();
+  for (const s of sections) {
+    const key = ownPiece(s, spec) ? `~${pieceOfSection(s.section_id, spec)}` : String(sectionItemIndex(s.section_id)).padStart(6, "0");
+    byKey.set(key, [...(byKey.get(key) ?? []), s]);
+  }
+  return [...byKey.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([, ss]) => ss);
+}
+
+// ---- a piece that opens on the reader (docs/04 Section 9: the owner's rule of 2026-12-10 for the cold email)
+
+const AP = "['’]";
+const SECOND_PERSON_RE = new RegExp(`\\b(?:you|your|yours|yourself|yourselves|you${AP}(?:re|ve|d|ll))\\b`, "i");
+/**
+ * The reader named only as one of a kind ("local businesses like yours", "owners like you", "shops such as yours"):
+ * the sentence is still about the sender's trade. "Like" as a verb ("I'd like you to see it") is not one.
+ */
+const ONE_OF_A_KIND_RES = [
+  /\b(?!(?:looks|seems|sounds|feels|is|was|does|has)\b)(?:[a-z]+s|people|folks|anyone|someone)\s+(?:just\s+|exactly\s+)?like\s+(?:you|yours)\b/gi,
+  /\bsuch\s+as\s+(?:you|yours)\b/gi,
+  /\b(?:including|like)\s+yours\b/gi,
+];
+/** True when the sentence has the reader in it as himself: "you", "your" or "yours", not as one of a kind. */
+const namesReader = (s: string) => SECOND_PERSON_RE.test(ONE_OF_A_KIND_RES.reduce((t, re) => t.replace(re, " "), s));
+const GREETING_RE = /^(?:(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b[^.!?\n]{0,30}?[,.!:]\s*)/i;
+/** A sentence with a greeting in front of it taken off: "Hi, I'm Dana." reads "I'm Dana." A greeting alone reads empty. */
+const ungreeted = (s: string) => (/^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))(?:\s+[A-Za-z'’.-]+){0,3}\s*[,.!:]?$/i.test(s.trim()) ? "" : s.replace(GREETING_RE, "").trim());
+/** A capitalised word that is a name, never a word set in capitals ("OK"). */
+const NAME_WORD = "[A-Z][a-z'’-]+";
+const BUSINESS_NOUN = "(?:shop|company|agency|studio|firm|business|team|crew|practice|store|service|startup|outfit|office|consultancy)";
+const ROLE_NOUN = "(?:founder|co-?founder|owner|co-?owner|ceo|cto|coo|president|director|head|manager|partner|principal|consultant|designer|developer|freelancer|specialist|expert|strategist|marketer|copywriter|agency)";
+const NOT_A_NAME = "(?:Right|Over|Out|Down|Up|In|Around|Near|Nothing|Everything|Everyone|Nobody|Click|Start|Sign|Reply|Look|Come|Still|Not|Only|Just|Stay|Live|Work|Read|Get|See|From|Open|Closed|Here|Ready|Back|Glad|Happy|Sorry|Proud|Excited|Local|Available|Done|Able|Sure|Also|Always|Now|Never|Free|Busy|Hiring|Hello|Hi|Hey|Greetings|Thanks|Cheers|Best|Regards)";
+/** Plural people who are not a name at the head of a sentence ("Customers from Tulsa, ..."). */
+const NOT_A_SENDER = "(?:People|Customers|Owners|Folks|Shops|Businesses|Clients|Buyers|Users|Families|Drivers|Patients|Diners|Visitors|Callers|Homeowners|Locals|Neighbors|Neighbours|Parents|Most|Many|Some|All|Every|Each)";
+/** A role word in any case ("founder", "Founder", "CEO"), for the forms that need the name's capital to stay a name. */
+const ROLE_WORD = `(?:${"founder co-founder cofounder owner co-owner ceo cto coo president director manager partner principal consultant designer developer freelancer specialist expert strategist marketer copywriter".split(" ").flatMap((w) => [w, w[0].toUpperCase() + w.slice(1), w.toUpperCase()]).join("|")})`;
+/** The sender says who he is: his name, his role or his company. Counted wherever it stands before the sign-off, with or without the reader in the sentence. */
+const SELF_INTRO_RES: RegExp[] = [
+  new RegExp(`\\b(?:I${AP}m|I am)\\s+${NAME_WORD}`),
+  new RegExp(`\\b[Mm]y name(?: is|${AP}s)\\b`),
+  new RegExp(`\\b(?:[Tt]his is|[Ii]t${AP}s|[Ii]t is)\\s+${NAME_WORD}(?:\\s+${NAME_WORD})?,?\\s+(?:from|at|with|of)\\b`),
+  new RegExp(`^(?!${NOT_A_NAME}\\b)${NAME_WORD}(?:\\s+${NAME_WORD})?\\s+here(?:\\s+again\\b|\\s+(?:from|at|with|of)\\b|\\s*[,.!:;]|$)`),
+  // "Chris from Superstar SEO, writing to you ...", "Chris at Acme here"
+  new RegExp(`^(?!${NOT_A_NAME}\\b)(?!${NOT_A_SENDER}\\b)${NAME_WORD}(?:\\s+${NAME_WORD})?\\s+(?:from|at|with|of)\\s+${NAME_WORD}(?:\\s+(?:${NAME_WORD}|[A-Z&]{2,}))*\\s*(?:,|[.!:;]|$|\\s+here\\b)`),
+  // "Chris Walker, founder of Superstar SEO, here."
+  new RegExp(`^(?!${NOT_A_NAME}\\b)(?!${NOT_A_SENDER}\\b)${NAME_WORD}(?:\\s+${NAME_WORD})?,\\s+(?:(?:the|a|an|our|my)\\s+)?(?:[A-Za-z&-]+\\s+){0,2}?${ROLE_WORD}\\s+(?:of|at|for)\\s+[A-Z][^,.!?]{0,60}?(?:,?\\s+here\\b|\\s*[.!]?$)`),
+  new RegExp(`\\b(?:I${AP}m|I am)\\s+(?:the|a|an)\\s+(?:[A-Za-z&-]+\\s+){0,3}${ROLE_NOUN}\\b`, "i"),
+  new RegExp(`\\bI\\s+(?:run|own|founded|started|lead|head|manage)\\s+(?:${NAME_WORD}|(?:a|an|my|our|the)\\s+(?:[A-Za-z&-]+\\s+){0,4}${BUSINESS_NOUN}\\b)`),
+  new RegExp(`\\bI\\s+work\\s+(?:at|for|with)\\s+${NAME_WORD}`),
+  new RegExp(`\\b[Ww]e(?:${AP}re| are)\\s+(?:a|an|the)\\s+(?:[A-Za-z&-]+\\s+){0,4}${BUSINESS_NOUN}\\b`),
+  // "We're Superstar SEO", "We are Acme Plumbing"
+  new RegExp(`\\b[Ww]e(?:${AP}re| are)\\s+(?!${NOT_A_NAME}\\b)${NAME_WORD}`),
+  new RegExp(`^At\\s+${NAME_WORD}(?:\\s+(?:${NAME_WORD}|[A-Z&]{2,}))*,?\\s+we\\b`),
+];
+/** "I'm a roofer in Tulsa.", "We're the people who ...": the sender described, with no reader in the sentence. */
+const SELF_DESCRIPTION_RE = new RegExp(`^(?:I${AP}m|I am|We${AP}re|We are)\\s+(?:a|an|the)\\s+[A-Za-z]`);
+const TEAM_NOUN = "(?:team|company|shop|crew|agency|studio|firm|business|partner|staff|office|guys|people)";
+const FIRST_PERSON = `(?:I|We|(?:My|Our) ${TEAM_NOUN})`;
+/** The sender as the subject of a clause after a joining word or a comma, where "we", "my team" and "our team" are lowercase; a lowercase "i" never counts. */
+const FIRST_PERSON_JOINED = `(?:I|[Ww]e|(?:[Mm]y|[Oo]ur) ${TEAM_NOUN})`;
+const SENDER_ADVERB = "(?:also|only|just|still|now|always|usually|often|mostly|mainly|personally|simply|typically)";
+/** A clause whose subject is the sender, with its verb: "I build ...", "..., and we answer ...", "My team designs ...". */
+const SENDER_CLAUSE_RE = new RegExp(`(?:^${FIRST_PERSON}|(?:[,;:]\\s+(?:(?:and|but|so|then|because|since|while)\\s+)?|\\s(?:and|but|so|because|since)\\s+)${FIRST_PERSON_JOINED})\\s+(?:${SENDER_ADVERB}\\s+)?([a-z]+)\\b`, "g");
+/** Verbs that say what the sender thinks, wants or will do, never what he does for a living. */
+const NOT_TRADE_VERBS = new Set("am is are was were be been have has had do does did will would can could may might should must shall don doesn didn won wouldn couldn haven hasn isn aren wasn shouldn know knows think thinks hope hopes want wants need needs mean means guess bet understand understands see sees get gets wonder doubt believe believes feel feels like likes love loves hate wish suppose imagine realize remember expect assume trust promise say says figure reckon apologize thank appreciate".split(" "));
+/** Past forms that are also present forms ("I set up", "I cut", "I read"): read as the present here. */
+const PRESENT_TOO = new Set("set put read hit quit cut let".split(" "));
+/**
+ * The sender's record in the perfect tense: a trade verb done to many or for someone ("I've built over 400 sites", "We
+ * have helped shops in Tulsa for ten years"). Only trade verbs, and only with what they were done to or for: "I've kept
+ * this short." is no credential.
+ */
+const CREDENTIAL_RE = new RegExp(`(?:^|[,;:]\\s+(?:(?:and|but|so|then|because|since|while)\\s+)?|\\s(?:and|but|so|because|since)\\s+)${FIRST_PERSON_JOINED}(?:${AP}ve|\\s+have|\\s+has)\\s+(?:(?:also|already|now|personally|long|since|just)\\s+)?(?:built|designed|helped|served|worked|run|made|fixed|installed|launched|created|delivered|written|managed|grown|done|shipped|repaired|trained|coached)\\b([^,;:.!?]*)`, "g");
+/** Words that end in "s" and are no plural ("this", "always"). */
+const NOT_PLURAL = new Set("this his its was has does is us yes less unless always perhaps sometimes thus plus across business".split(" "));
+const isPluralWord = (w: string) => w.length > 3 && w.endsWith("s") && !w.endsWith("ss") && !NOT_PLURAL.has(w);
+function credentialIn(s: string): boolean {
+  for (const m of s.matchAll(new RegExp(CREDENTIAL_RE.source, "g"))) {
+    const rest = m[1] ?? "";
+    if (/\d/.test(rest) || /\b(?:hundreds|dozens|thousands|years|decades|for|with)\b/i.test(rest)) return true;
+    if ((rest.toLowerCase().match(/[a-z]+/g) ?? []).some((w) => isPluralWord(w) || w === "business" || w === "businesses")) return true;
+  }
+  return false;
+}
+/** A day or a time right after the verb: the clause is a step he will take, not what he does for a living. */
+const SCHEDULED_RE = /^\s+(?:(?:[a-z]+\s+){0,3}?)(?:on\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|tonight|this week|next week|right away|straight away)\b/i;
+/** The sender as the subject of the first words: "I ...", "We ...", "My ...", "Our ...". */
+const SENDER_SUBJECT_RE = new RegExp(`^(?:I|I${AP}(?:m|ve|d|ll)|We|We${AP}(?:re|ve|d|ll)|My|Our)\\b`);
+
+const introIn = (s: string) => !!s && SELF_INTRO_RES.some((re) => re.test(s));
+function tradeIn(s: string): boolean {
+  if (!s || namesReader(s)) return false;
+  if (SELF_DESCRIPTION_RE.test(s) || credentialIn(s)) return true;
+  for (const m of s.matchAll(new RegExp(SENDER_CLAUSE_RE.source, "g"))) {
+    const verb = m[1];
+    if (NOT_TRADE_VERBS.has(verb) || verb.endsWith("ing")) continue;
+    if (isPast(verb) && !PRESENT_TOO.has(verb)) continue;
+    // a step he will take on a day ("Reply yes, and we start Monday."): what happens next, not his trade
+    if (SCHEDULED_RE.test(s.slice((m.index ?? 0) + m[0].length))) continue;
+    return true;
+  }
+  return false;
+}
+
+/** The people a gate reads by name, from the marked exempt terms (draft/reader_facts.ts); null when the caller passed none. */
+interface GatePeople {
+  /** the reader's own business or name as the user gave it, as written */
+  readerNames: string[];
+  /** the words the user used of the reader, stemmed */
+  readerWords: Set<string>;
+  /** the sender's first name, as written */
+  senderFirst: string | null;
+  /** the sender's other names and his company, as written */
+  senderNames: string[];
+  /** what the user asked the sign-off to carry beside the first name */
+  signoffAlso: string[];
+}
+function gatePeopleOf(exemptTerms: Iterable<string> | null | undefined): GatePeople | null {
+  const terms = Array.from(exemptTerms ?? []);
+  if (!terms.length) return null;
+  const of = (mark: string) => terms.filter((t) => t.startsWith(mark)).map((t) => t.slice(mark.length)).filter(Boolean);
+  return { readerNames: of(READER_NAME), readerWords: new Set(of(READER_WORD)), senderFirst: of(SENDER_FIRST)[0] ?? null, senderNames: of(SENDER_NAME), signoffAlso: of(SIGNOFF_ALSO) };
+}
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A name standing in a sentence as itself: "Rise Bakery", never inside another word. */
+const holdsName = (s: string, name: string) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(name)}(?![\\p{L}\\p{N}])`, "u").test(s);
+/** Words that open a definite reference to the reader's business: "the bakery", "this business". */
+const DEFINITE_RE = /\b(?:the|this|that)\s+((?:[a-z'’-]+\s+){0,2}[a-z'’-]+)/gi;
+
+/**
+ * True when the sentence names the reader's own business without "you": by the name the user gave it ("for Rise
+ * Bakery"), or as "the" or "this" and a word the user used of him, one of them ("the bakery", not "the business owners").
+ */
+/** Words that end a noun phrase: "this short for busy owners" names no business. */
+const PHRASE_END = new Set("for to of with in on at by from about and or but nor so is are was were be been has have had will would can could should may might do does did that which who than as if when while because".split(" "));
+
+function namesHisBusiness(s: string, people: GatePeople): boolean {
+  if (people.readerNames.some((n) => holdsName(s, n))) return true;
+  for (const m of s.matchAll(DEFINITE_RE)) {
+    const all = m[1].toLowerCase().split(/\s+/);
+    const end = all.findIndex((w) => PHRASE_END.has(w));
+    const words = end < 0 ? all : all.slice(0, end);
+    const at = words.findIndex((w) => people.readerWords.has(stem(w)));
+    if (at < 0) continue;
+    // one business, not a class of them: "the bakery", never "the bakeries" or "the business owners"
+    if (isPluralWord(words[at]) || (at + 1 < words.length && isPluralWord(words[at + 1]))) continue;
+    return true;
+  }
+  return false;
+}
+
+/** What follows a name that is also a word when it opens a sentence as the word ("Will you ...", "Mark your ...", "Best of all"). */
+const AS_A_WORD_RE = /^\s+(?:you|your|yours|we|i|he|she|they|it|the|a|an|this|that|my|our|his|her|of)\b/i;
+/** True when the sentence opens on this one-word name read as a word: "Hope you're well" from a sender named Hope. */
+const opensAsWord = (s: string, n: string) => !/\s/.test(n) && new RegExp(`^${escapeRe(n)}(?![\\p{L}\\p{N}])`, "u").test(s) && AS_A_WORD_RE.test(s.slice(n.length));
+
+/**
+ * True when the sentence opens on the sender's own name or company ("Superstar SEO builds ...", "Chris builds ..."). A
+ * name said to the reader ("Chris, your shop ...") is his, and a name read as a word ("Will you ...") is no name.
+ */
+function opensOnSenderName(s: string, people: GatePeople): boolean {
+  const opens = (n: string) => new RegExp(`^${escapeRe(n)}(?![\\p{L}\\p{N}])(?!['’]s\\b)`, "u").test(s) && !(new RegExp(`^${escapeRe(n)}\\s*,`).test(s) && namesReader(s)) && !opensAsWord(s, n);
+  return [people.senderFirst, ...people.senderNames].some((n) => !!n && opens(n));
+}
+
+/**
+ * True when the sentence names the sender's company or his last name, wherever it stands ("Your site comes from
+ * Superstar SEO.", "Acme builds sites."), less a surname that opens the sentence as a word ("Best of all").
+ */
+function namesSender(s: string, people: GatePeople): boolean {
+  const t = s.replace(/^[^\p{L}\p{N}]+/u, "");
+  return people.senderNames.some((n) => holdsName(opensAsWord(t, n) ? t.slice(n.length) : t, n));
+}
+
+/**
+ * Line one of a piece that opens on the reader is about the sender: he introduces himself or his trade, it opens on his
+ * own name or company, or he is the subject of a sentence with no reader in it ("I'll keep this short."). With the
+ * people on file, a sentence that names the reader's own business is about the reader ("I couldn't find a website for
+ * Rise Bakery.").
+ */
+function lineOneOnSender(s: string, people: GatePeople | null): boolean {
+  if (!s) return false;
+  if (introIn(s) || tradeIn(s)) return true;
+  if (people && opensOnSenderName(s, people)) return true;
+  return SENDER_SUBJECT_RE.test(s) && !namesReader(s) && !(people && namesHisBusiness(s, people));
+}
+/** A sentence as the predicates read it: quotations out (their words are someone else's) and any greeting off the front. */
+const prepared = (sentence: string) => ungreeted(blankQuotes(clean(sentence)).replace(/\s+/g, " ").trim());
+
+/** The sender says who he is: "I'm Dana", "My name is", "This is Dana from", "Dana here", "I'm the founder of", "I run a shop", "We are a team", "At Acme, we". */
+export function introducesSender(sentence: string): boolean {
+  return introIn(prepared(sentence));
+}
+
+/** The sender's trade as a sentence of its own: his work in the present tense, his record, or what he is, with no reader in the sentence ("I build websites for local businesses."). */
+export function describesSender(sentence: string): boolean {
+  return tradeIn(prepared(sentence));
+}
+
+/**
+ * Line one of a piece that opens on the reader fails when it is about the sender: he introduces himself, describes
+ * his trade, or is the subject of a sentence with no reader in it ("I'll keep this short."). The sender as the subject
+ * of a sentence about the reader passes ("I couldn't find a website for your business."). `exemptTerms`: the offer's,
+ * with the reader's and the sender's names among them, when the caller has them.
+ */
+export function senderFirst(sentence: string, exemptTerms?: string[]): boolean {
+  return lineOneOnSender(prepared(sentence), gatePeopleOf(exemptTerms));
+}
+
+const BEFORE_SIGNOFF = (b: Block) => b.type !== "subject" && b.type !== "preview" && b.type !== "signoff";
+/** A sentence as the reader meets it: ledger tags off, and no space left where one stood before a period. */
+const tidy = (s: string) => clean(s).replace(/\s+([.,;:!?])/g, "$1");
+const MASK = "\u0001";
+const DOUBLE_QUOTED_RE = /(?<!\d)"[^"\n]{1,600}"|“[^”\n]{1,600}”/g;
+
+interface GateSentence {
+  /** the sentence as the reader meets it */
+  text: string;
+  /** the same with its quotations taken out: the sender's own words */
+  plain: string;
+  /** its quotations of three words or more */
+  quotes: string[];
+  /** the ledger ids of the tags it carries, a tag after its period included */
+  ids: string[];
+}
+
+/**
+ * A block's text as sentences for the gates that read who is talking. A quotation of three words or more stays whole
+ * inside its sentence, whatever periods it holds, and a ledger tag that follows a sentence's period belongs to it.
+ */
+function gateSentences(raw: string): GateSentence[] {
+  const untagged = raw.replace(new RegExp(LEDGER_TAG.source, "g"), (m) => " ".repeat(m.length)).split(NEEDS_SOURCE_TAG).join(" ".repeat(NEEDS_SOURCE_TAG.length));
+  const masked = untagged.replace(new RegExp(DOUBLE_QUOTED_RE.source, "g"), (q) => (countWords(q) < 3 ? q : MASK.repeat(q.length - 1) + (/[.!?…]["”]$/.test(q) ? "." : MASK)));
+  const starts = [0, ...Array.from(masked.matchAll(/(?<=[.!?…]["”’)]?)\s+(?=\S)|\n+(?=\S)/g), (m) => (m.index ?? 0) + m[0].length)];
+  const out: GateSentence[] = [];
+  starts.forEach((from, i) => {
+    const to = starts[i + 1] ?? raw.length;
+    const text = tidy(raw.slice(from, to));
+    if (!countWords(text)) return;
+    out.push({
+      text,
+      plain: masked.slice(from, to).split(MASK).join(" ").replace(/\s+/g, " ").trim(),
+      quotes: Array.from(untagged.slice(from, to).matchAll(new RegExp(DOUBLE_QUOTED_RE.source, "g")), (m) => m[0]).filter((q) => countWords(q) >= 3),
+      ids: Array.from(raw.slice(from, to).matchAll(new RegExp(LEDGER_TAG.source, "g")), (m) => m[1].toLowerCase()),
+    });
+  });
+  return out;
+}
+const blockGateSentences = (b: Block) => [b.text ?? "", ...(b.items ?? [])].flatMap(gateSentences);
+
+/**
+ * The sentences of one email that are about the sender before its sign-off: every self-introduction and every sentence
+ * on his trade with no reader in it; with `emailOne`, also a first sentence the sender is the topic of.
+ */
+function senderLinesIn(sections: Section[], emailOne: boolean, people: GatePeople | null = null): string[] {
+  const out: string[] = [];
+  let first = emailOne;
+  for (const { block } of blocks(sections)) {
+    if (!BEFORE_SIGNOFF(block)) continue;
+    for (const s of blockGateSentences(block)) {
+      const p = ungreeted(s.plain);
+      if (!p) continue;
+      const lineOne = first && block.type !== "greeting";
+      if (lineOne) first = false;
+      if (introIn(p) || tradeIn(p) || (!!people && namesSender(p, people)) || (lineOne && lineOneOnSender(p, people))) out.push(s.text);
+    }
+  }
+  return out;
+}
+
+/**
+ * The opening rules' fixes for a piece that opens on the reader (docs/04 Section 9). The fixes every other piece reads
+ * offer the speaker's own fact in the first person as a way in; here line one is the reader's state now, a fact of his
+ * trade or a question, and the sender is never its topic. Each is said as the rule's parameters with no sentence from
+ * another trade: the user and the reviser read it as the fix, and a model takes an example line for its pattern.
+ */
+const READER_FIRST_FIX: Record<string, string> = {
+  reader_scene_opener: "Line one says his state now, as the user gave it (the fact that puts him on the list), or a fact true of everyone in his trade, or one question he answers in a word. The sender may say it as what he found when he looked for the reader's business. It is never his history told back to him, and never the sender's name, company, trade or story.",
+  closing_verdict: "End line 1 on the fact, not a verdict on it: cut the closing 'It never...', ', and it never...', 'nothing', 'nobody', 'not a single' clause or sentence. Line one stays about the reader: his state now, a fact of his trade, or a question he answers in a word, never the sender's own count or story.",
+  slogan_rehook: "Cut the slogan line: say the promise once, as what the reader gets and when, with a ledger fact in the same sentence and 'you' or 'your' in it.",
+  talking_tool: "Make a person the subject: a tool shows a number; a person reads it, picks, pays or decides. In this piece that person is the reader or a customer of his, never the sender on his own.",
+};
+
+/** A rule's fix as a piece of this format reads it: the rule's own, or the reader-first wording where the format opens on the reader. */
+export function fixFor(tell: string, spec: FormatSpec, own: string = TELLS.find((t) => t.name === tell)?.fix ?? ""): string {
+  return opensOnReader(spec) ? READER_FIRST_FIX[tell] ?? own : own;
+}
+
+/** True when the format's pieces open on the reader: its spec carries the sender gate. */
+export function opensOnReader(spec: FormatSpec): boolean {
+  return spec.hard_gates.some((g) => parseGate(g)?.metric === "sender_first");
+}
+/** True when the format quotes and cites no stranger: its spec carries that gate. */
+export function quotesNoStranger(spec: FormatSpec): boolean {
+  return spec.hard_gates.some((g) => parseGate(g)?.metric === "stranger_quotes");
+}
+
+/**
+ * Every sentence the sender gate counts, email one first and each follow-up after it; empty for a format without the
+ * gate. `exemptTerms`: the offer's, with the reader's and the sender's names among them, as the gate reads them.
+ */
+export function senderFirstLines(sections: Section[], spec: FormatSpec, exemptTerms?: string[]): string[] {
+  if (!opensOnReader(spec)) return [];
+  const people = gatePeopleOf(exemptTerms);
+  return gateTargets(sections, spec).flatMap((t) => senderLinesIn(t, !t.some((s) => ownPiece(s, spec)), people));
+}
+
+/** True when the first sentence of the text is about the sender (a greeting in front of it is skipped). */
+export function opensOnSender(text: string, exemptTerms?: string[]): boolean {
+  const first = gateSentences(text).map((s) => ungreeted(s.plain)).find(Boolean);
+  return !!first && lineOneOnSender(first, gatePeopleOf(exemptTerms));
+}
+
+/** A closing word before the name ("Thanks,", "Best,"): no part of the name. */
+const VALEDICTION_RE = /^(?:(?:thanks(?: again| so much| a lot)?|thank you|many thanks|cheers|best(?: wishes| regards)?|all the best|regards|kind regards|warm regards|warmly|sincerely|talk soon|speak soon|yours(?: truly)?|take care)\b[\s,.!:;–—-]*)+/i;
+
+/** The words of a sign-off after any closing word ("Thanks, Chris" gives "Chris"). */
+function signoffWords(text: string): string[] {
+  const t = clean(text).replace(/\s+/g, " ").trim().replace(/^[-–—~\s]+/, "").replace(VALEDICTION_RE, "");
+  return (t.match(/[\p{L}\p{N}][\p{L}\p{N}'’&.-]*/gu) ?? []).map((w) => w.replace(/[.'’-]+$/, "")).filter(Boolean);
+}
+
+/**
+ * True when a line reads as a sign-off: a closing word allowed ("Thanks,"), then a name of one to six words, each
+ * capitalised ("of" and "and" aside), the first of them the sender's first name when it is on file (`exemptTerms`).
+ */
+export function signoffLike(text: string, exemptTerms?: string[]): boolean {
+  const words = signoffWords(text);
+  if (!words.length || words.length > 6) return false;
+  if (!words.every((w) => /^[\p{Lu}\p{N}&]/u.test(w) || /^(?:of|and)$/.test(w))) return false;
+  const first = gatePeopleOf(exemptTerms)?.senderFirst;
+  return !first || words[0].toLowerCase() === first.toLowerCase();
+}
+
+function extrasOf(text: string, people: GatePeople | null): string[] {
+  const words = signoffWords(text);
+  const also = new Set((people?.signoffAlso ?? []).flatMap((p) => p.toLowerCase().split(/\s+/)));
+  if (!people?.senderFirst) return words.slice(1).filter((w) => !also.has(w.toLowerCase()));
+  const first = people.senderFirst.toLowerCase();
+  return words.filter((w) => w.toLowerCase() !== first && !also.has(w.toLowerCase()));
+}
+
+/**
+ * The words of a sign-off beyond the sender's first name (docs/04 Section 9): a last name, an initial, a title, a
+ * company the user did not ask for. A closing word ("Thanks,") is set aside. With the sender's first name on file
+ * (`exemptTerms`, draft/reader_facts.ts) the name is checked against it; without it the first word stands for it.
+ */
+export function signoffExtras(text: string, exemptTerms?: string[]): string[] {
+  return extrasOf(text, gatePeopleOf(exemptTerms));
+}
+
+/** The words beyond the first name in the sign-off blocks of one email. */
+function signoffExtrasIn(sections: Section[], people: GatePeople | null): number {
+  return blocks(sections).filter(({ block }) => block.type === "signoff").reduce((n, { block }) => n + extrasOf(textOf(block), people).length, 0);
+}
+
+/** Every sign-off the sign-off gate counts, as written; empty for a format without the gate. */
+export function signoffExtraLines(sections: Section[], spec: FormatSpec, exemptTerms?: string[]): string[] {
+  if (!spec.hard_gates.some((g) => parseGate(g)?.metric === "signoff_extra")) return [];
+  const people = gatePeopleOf(exemptTerms);
+  return blocks(sections).filter(({ block }) => block.type === "signoff" && extrasOf(textOf(block), people).length > 0).map(({ block }) => textOf(block));
+}
+
+/**
+ * The sentences of a text that introduce or describe the sender, wherever they stand in it: a note's example line, a
+ * line a reviewer wants kept. `exemptTerms`: the offer's, so a sentence that names his company or his last name counts.
+ */
+export function senderLinesOf(text: string, exemptTerms?: string[]): string[] {
+  const people = gatePeopleOf(exemptTerms);
+  return gateSentences(text).filter((s) => {
+    const p = ungreeted(s.plain);
+    return !!p && (introIn(p) || tradeIn(p) || (!!people && namesSender(p, people)));
+  }).map((s) => s.text);
+}
+
+/**
+ * Line one of a piece that opens on the reader: the first sentence of email one before its sign-off, the greeting
+ * skipped, with the block and the section that hold it. Null for a piece with no such sentence.
+ */
+export function lineOneOf(sections: Section[], spec: FormatSpec): { blockId: string; sectionId: string; text: string } | null {
+  return firstLineIn(gateTargets(sections, spec).find((t) => !t.some((s) => ownPiece(s, spec))) ?? []);
+}
+
+function firstLineIn(piece: Section[]): { blockId: string; sectionId: string; text: string } | null {
+  for (const { block, section } of blocks(piece)) {
+    if (!BEFORE_SIGNOFF(block) || block.type === "greeting") continue;
+    for (const s of blockGateSentences(block)) if (ungreeted(s.plain)) return { blockId: block.id, sectionId: section.section_id, text: s.text };
+  }
+  return null;
+}
+
+/** The first line of each piece of a draft (email one, then each follow-up), the same way: what an edit never turns toward the sender. */
+export function firstLinesOf(sections: Section[], spec: FormatSpec): { blockId: string; sectionId: string; text: string }[] {
+  return gateTargets(sections, spec).map(firstLineIn).filter((l): l is { blockId: string; sectionId: string; text: string } => !!l);
+}
+
+/**
+ * The blocks of email one, before its sign-off, that say the reader's own state as the marked exempt terms hold it
+ * ("no website"), with their type. Empty for a format that does not open on the reader, and for an offer whose reader
+ * facts hold no such state.
+ */
+export function readerStateBlocks(sections: Section[], spec: FormatSpec, exemptTerms: string[]): { blockId: string; sectionId: string; type: Block["type"] }[] {
+  if (!opensOnReader(spec)) return [];
+  const emailOne = gateTargets(sections, spec).find((t) => !t.some((s) => ownPiece(s, spec))) ?? [];
+  const out: { blockId: string; sectionId: string; type: Block["type"] }[] = [];
+  for (const { block, section } of blocks(emailOne)) {
+    if (block.type === "signoff") continue;
+    if (keepsReaderState(clean([block.text ?? "", ...(block.items ?? [])].join("\n")), exemptTerms)) out.push({ blockId: block.id, sectionId: section.section_id, type: block.type });
+  }
+  return out;
+}
+
+/** True when the sentence speaks to the reader: it has "you" or "your" in the sender's own words (a quotation's are not his), not as one of a kind ("businesses like yours"). */
+export function addressesReader(sentence: string): boolean {
+  return namesReader(prepared(sentence));
+}
+
+/**
+ * True when a line states the reader as the user gave him: it holds his state for this offer ("no website", from the
+ * marked exempt terms), or it speaks to him and two of its words or more are words the user used of him. Such a line
+ * is supported and is no invented observation (docs/04 Section 9); the test is for the reviewers' guards.
+ */
+export function statesReaderFact(text: string, exemptTerms: string[]): boolean {
+  const exempt = exemptSet(exemptTerms);
+  const own = blankQuotes(clean(text));
+  if (readerStatesIn(own, exempt).length) return true;
+  if (!namesReader(own)) return false;
+  const words = new Set((own.toLowerCase().match(/[a-z][a-z'’-]*/g) ?? []).filter((w) => !STOP_WORDS.has(w) && !READER_FILLER.has(w)).map(stem));
+  let shared = 0;
+  for (const w of words) if (exempt.has(READER_WORD + w)) shared++;
+  return shared >= 2;
+}
+
+/** Words a sender uses to say he looked for the reader's business and what he found there: they add no fact of their own. */
+const LOOKED_WORDS = new Set("look looked looking search searched searching find found finding couldn't couldn’t can't can’t cannot could check checked online see saw seen come came nothing none one any got lack lacks lacking missing business hasn't hasn’t doesn't doesn’t don't don’t isn't isn’t".split(" "));
+
+/**
+ * True when a line states the reader as the user gave him and adds nothing to it: it passes `statesReaderFact`, it
+ * holds no figure, and every other content word is one the user used of him or a word for looking and finding ("I
+ * searched for your business and couldn't find a website."). A line with a detail beyond the fact (a page, a post, a
+ * place the sender looked, a thing he noticed) is not: that detail is what a fact check flags.
+ */
+export function readerFactOnly(text: string, exemptTerms: string[]): boolean {
+  if (!statesReaderFact(text, exemptTerms)) return false;
+  const exempt = exemptSet(exemptTerms);
+  const own = blankQuotes(clean(text));
+  if (/\d/.test(own)) return false;
+  const state = new Set<string>();
+  for (const t of exempt) if (t.startsWith(READER_STATE)) for (const w of t.slice(READER_STATE.length).match(/[a-z][a-z'’-]*/g) ?? []) state.add(stem(w));
+  const words = (own.toLowerCase().match(/[a-z][a-z'’-]*/g) ?? []).filter((w) => !STOP_WORDS.has(w) && !READER_FILLER.has(w));
+  return words.every((w) => exempt.has(READER_WORD + stem(w)) || state.has(stem(w)) || LOOKED_WORDS.has(w) || w === "i" || /^i['’]/.test(w));
+}
+
+// ---- a cold email quotes and cites no stranger (docs/04 Section 9)
+
+/** A place strangers talk, named as the source of a line. A thing of the reader's own ("your Yelp page") is taken out first. */
+const STRANGER_PLACE_RE = /\b(?:reddit|subreddits?|redditors?|quora|forums?|message boards?|top comment|comment sections?|commenters?|reviewers?|(?:a|an|one|another|that|some)\s+(?:[a-z]+\s+){0,2}(?:threads?|review sites?|facebook groups?|online reviews?))\b/i;
+/** Review and social sites, named as a place people talk. */
+const PLATFORM = "(?:facebook|yelp|trustpilot|capterra|g2|google reviews?|nextdoor|tiktok|twitter|instagram|linkedin|youtube|tripadvisor|thumbtack|houzz|angi|angie['’]?s list|quora|reddit)";
+const READER_OWN_RE = new RegExp(`\\byour\\s+(?:own\\s+)?(?:[A-Za-z]+\\s+){0,2}(?:reddit|subreddit|forum|thread|comments?|reviews?|reviewers?|posts?|page|customers?|clients?|followers?|fans?|regulars?)s?(?:\\s+(?:on|in)\\s+${PLATFORM})?\\b`, "gi");
+/** An unnamed person as the source: "one owner wrote", "a customer online said", "as one shop owner put it". "A customer says yes to a shop with photos" is what a customer does, not a source. */
+const UNNAMED_SOURCE_RE = /\b(?:one|an?|another|some|a few|several)\s+((?:[A-Za-z-]+\s+){0,3}?)([A-Za-z-]+)\s+(?:(?:online|there|recently|once)\s+)?(?:wrote|said|says|posted|commented|put it|writes|complained|admitted)\b(?!\s+(?:yes|no|to)\b)/i;
+const SAYING = "(?:say|says|said|saying|wrote|write|writes|writing|post|posts|posted|posting|complain|complains|complained|complaining|comment|comments|commented|commenting|swear|swears|admit|admits|admitted|warn|warns|warned|rave|raves|raved|agree|agrees|agreed)";
+const KEEP_SAYING = "(?:(?:keep|keeps|kept|often|always|all|still|now|also|regularly)\\s+)*";
+const CROWD = "(?:someone|somebody|everyone|everybody|people|folks|(?:(?:a|one|another|some|many|most|other|local|small|business|shop|store|real|happy|angry)\\s+)*[a-z]*(?:ers|ors|ists|ians|men|women|owners|customers|clients|buyers|users|members|people|folks|reviewers|commenters|posters|diners|patients|drivers|homeowners|locals|neighbors|neighbours|parents))";
+const ONLINE_PLACE = `(?:online|on\\s+(?:${PLATFORM}|social media|the internet|the web|forums?|review sites?)|in\\s+(?:the\\s+)?(?:comments|forums?|groups?|threads?|reviews))`;
+/**
+ * A review or social site named as the source of what people say: "On Yelp, people say", "Owners on Nextdoor say",
+ * "Someone on Facebook wrote", "Trustpilot reviewers say", "Trustpilot is full of". A site named only as a place
+ * ("People search Google before they call.", "Customers check Yelp first.") is a plain fact of the market.
+ */
+const PLATFORM_SOURCE_RES = [
+  new RegExp(`\\b(?:on|in|across)\\s+${PLATFORM}\\b\\s*,?\\s+${CROWD}\\s+${KEEP_SAYING}${SAYING}\\b`, "i"),
+  new RegExp(`\\b${CROWD}\\s+${ONLINE_PLACE}\\s+${KEEP_SAYING}${SAYING}\\b`, "i"),
+  new RegExp(`\\b${PLATFORM}\\s+(?:reviewers?|users?|posts?|comments?|commenters?|threads?|groups?|members?|reviews?)\\s+${KEEP_SAYING}${SAYING}\\b`, "i"),
+  new RegExp(`\\b${PLATFORM}\\s+(?:is|are|was|were)\\s+(?:full of|packed with|filled with|loaded with)\\b`, "i"),
+];
+const PERSON_NOUN_RE = /(?:er|or|ist|ian|ant|ent|man|woman|person|people|guy|client|member|folks?|buyers?|users?)s?$/i;
+/** A named person as the source ("Dana Reyes said"): a customer the user supplied, whose line carries its own row. */
+const NAMED_SOURCE_RE = new RegExp(`${NAME_WORD}\\s+(?:said|says|wrote|told)\\b`);
+
+/**
+ * The sentences of one email that quote or cite a stranger: a forum, a thread, a commenter or a reviewer named as the
+ * source; an unnamed owner or customer who "wrote" or "said"; a quotation whose ledger row is audience language; and a
+ * quotation of five words or more with no ledger tag, no reader and no named person beside it. The reader's own words,
+ * from a fact the user gave about him, and a named customer's result with its row are not strangers.
+ */
+function strangerLinesIn(sections: Section[], claimTypes: Map<string, string>): string[] {
+  const out: string[] = [];
+  for (const { block } of blocks(sections)) {
+    if (block.type === "signoff") continue;
+    for (const s of blockGateSentences(block)) {
+      const plain = s.plain.replace(READER_OWN_RE, " ");
+      const unnamed = UNNAMED_SOURCE_RE.exec(plain);
+      const cited = STRANGER_PLACE_RE.test(plain) || PLATFORM_SOURCE_RES.some((re) => re.test(plain)) || (!!unnamed && (PERSON_NOUN_RE.test(unnamed[2]) || s.quotes.length > 0));
+      const audience = s.quotes.length > 0 && s.ids.some((id) => claimTypes.get(id) === "audience_language");
+      const bare = s.quotes.some((q) => countWords(q) >= 5) && !s.ids.length && !SECOND_PERSON_RE.test(plain) && !NAMED_SOURCE_RE.test(plain);
+      if (cited || audience || bare) out.push(s.text);
+    }
+  }
+  return out;
+}
+
+/** Every sentence the stranger gate counts; empty for a format without the gate. `claims` lets it read what a quotation's tag points at. */
+export function strangerQuoteLines(sections: Section[], spec: FormatSpec, claims: GateClaim[] = []): string[] {
+  if (!quotesNoStranger(spec)) return [];
+  return strangerLinesIn(sections, new Map(claims.map((c) => [c.id.toLowerCase(), c.claim_type ?? ""] as const)));
+}
+
+/** The sentences of a text that quote or cite a stranger, read as the gate reads a paragraph: a note's example line, a line a reviewer wants kept. */
+export function strangerLinesOf(text: string, claims: GateClaim[] = []): string[] {
+  const block: Block = { id: "t-1", type: "paragraph", text, items: null, meta: null };
+  return strangerLinesIn([{ section_id: "t", title: null, blocks: [block] }], new Map(claims.map((c) => [c.id.toLowerCase(), c.claim_type ?? ""] as const)));
+}
+
+const OP_WORDS: Record<GateOp, string> = { "<=": "at most", ">=": "at least", "<": "under", ">": "over", "==": "exactly", "!=": "anything but" };
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** The first value of a failed gate that breaks its limit, with its place among the targets (0 is email one or item one). */
+function failingValue(g: ParsedGate, values: number[]): { value: number; at: number } | null {
+  const at = values.findIndex((v) => compare(v, g.op, g.value) === false);
+  return at < 0 ? (values.length ? { value: values[0], at: 0 } : null) : { value: values[at], at };
+}
+
+/**
+ * A failed hard gate as one plain sentence, for the user and for the writer's correction note: no gate id, no metric
+ * name, no operator. The stored report keeps the machine form (`cold_email.words<=100 (actual 110)`); this is how it
+ * is said to a person.
+ */
+export function plainGate(failure: string): string {
+  const m = /^(.*?)\s*\(actual ([^)]*)\)\s*$/.exec(failure.replace(/^gate:/, "").trim());
+  const g = parseGate(m ? m[1] : failure.replace(/^gate:/, "").trim());
+  if (!g) return "The piece misses one of this format's fixed limits.";
+  const values = (m?.[2] ?? "").split(",").map((v) => Number(v.trim())).filter((v) => Number.isFinite(v));
+  const hit = failingValue(g, values);
+  const n = hit?.value ?? null;
+  const cold = g.scope === "cold_email";
+  const which = cold ? (hit && hit.at > 0 ? "A follow-up" : "Email one") : "The piece";
+  const limit = g.value;
+  switch (g.metric) {
+    case "words":
+      if (n !== null && limit !== null && (g.op === "<=" || g.op === "<")) return `${which} runs ${plural(n, "word")}; ${cold ? "a cold email" : "this format"} works at ${limit} or fewer.`;
+      break;
+    case "subject_words":
+      if (n !== null && limit !== null) return `The subject line is ${plural(n, "word")}; ${cold ? "a cold email's subject" : "this format's subject"} is ${limit} or fewer.`;
+      break;
+    case "subject_chars":
+      if (n !== null && limit !== null) return `The subject line is ${n} characters long; it fits in ${limit} or fewer.`;
+      break;
+    case "email_one_links":
+      return `Email one has ${n !== null && n > 1 ? `${n} links` : "a link"} in it; a cold email's first message carries none.`;
+    case "links":
+      if (n !== null && limit !== null) return `${which === "The piece" ? "One message" : which} carries ${plural(n, "link")}; this format carries ${limit === 0 ? "none" : `${limit} at most`}.`;
+      break;
+    case "questions":
+      if (n !== null && limit !== null) return `${which} asks ${plural(n, "question")}; it asks ${limit === 1 ? "one" : limit} at most.`;
+      break;
+    case "sender_first":
+      return hit && hit.at > 0 ? "A follow-up talks about you before it says anything about the reader." : "The email introduces you before it says anything about the reader.";
+    case "stranger_quotes":
+      return "The email quotes or cites a stranger (a forum, a commenter, an unnamed owner); a cold email says it in your own words.";
+    case "signoff_extra":
+      return `The sign-off says more than your first name; ${cold ? "a cold email" : "this piece"} is signed with your first name alone.`;
+    case "chars":
+      if (n !== null && limit !== null) return `The message is ${n} characters long; this format fits in ${limit} or fewer.`;
+      break;
+  }
+  // every other gate by its plain phrase (GATE_METRICS[...].plain), never by the note the writer and the reviewers read
+  const def = GATE_METRICS[g.metric];
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  if (def?.share && n !== null && g.op && limit !== null) return `${def.share} is ${pct(n)} of the piece; this format keeps it ${OP_WORDS[g.op]} ${pct(limit)}.`;
+  if (def?.plain && !g.op) return /[.!?]$/.test(def.plain) ? def.plain : `The piece misses one of this format's fixed limits.`;
+  if (def?.plain && n !== null && g.op && limit !== null) return `The piece misses one of this format's fixed limits: it has ${Number.isInteger(n) ? n : n.toFixed(2)} ${def.plain}, and the limit is ${OP_WORDS[g.op]} ${limit}.`;
+  return "The piece misses one of this format's fixed limits.";
+}
+
+/**
+ * A failed hard gate as the desk reads it (the copy chief, the reviser, the writer's correction note): the plain
+ * sentence of `plainGate`, with the sender in the third person where that sentence speaks to the user. A reviewer who
+ * reads the machine form quotes it back in a note, and the note then reaches the user; this is what it reads instead.
+ */
+export function deskGate(failure: string): string {
+  const raw = failure.replace(/^gate:/, "").trim();
+  const g = parseGate(raw.replace(/\s*\(actual [^)]*\)\s*$/, ""));
+  if (g?.metric === "sender_first") return "A sentence before the sign-off introduces or describes the sender, or line one is about him and not the reader.";
+  if (g?.metric === "stranger_quotes") return "A line quotes or cites a stranger (a forum, a thread, a commenter, a reviewer, an unnamed owner or customer).";
+  if (g?.metric === "signoff_extra") return "The sign-off says more than the sender's first name (a last name, an initial, a title, or a company the user did not ask for).";
+  return plainGate(failure);
+}
+
+/** The hard rejects, by what a person sees in the copy: these are the rules the attention list can name. */
+const PLAIN_TELL_NAMES: Record<string, string> = {
+  assistant_residue: "a note from the writing assistant left in the copy",
+  bracket_placeholder: "a blank left in square brackets",
+  bold_label_colon: "a bullet that opens on a bold label and a colon",
+  markdown_heading: "a heading typed with # marks",
+  em_dash: "an em dash",
+  emoji: "an emoji",
+  hashtag: "a hashtag",
+  copied_exemplar: "words copied from a teaching example",
+  proof_confession: "a line that says the proof does not exist yet",
+};
+
+/** A tell's rule name as a person reads it: a hard reject by what it looks like in the copy, any other rule as its name in words ("weakening_admission" reads "weakening admission"). */
+export const plainTell = (name: string) => PLAIN_TELL_NAMES[name] ?? name.replace(/_/g, " ").trim();
+
+/**
+ * One of the mechanical report's hard-fail reasons as a plain sentence for the user: no rule id, no tier, no score, no
+ * gate id. The stored report keeps the machine form.
+ */
+export function plainReason(reason: string): string {
+  const r = reason.trim();
+  if (r.startsWith("gate:")) return plainGate(r);
+  const tier0 = /^tier0:([a-z0-9_]+) x(\d+)$/i.exec(r);
+  if (tier0) return `The copy still has a hard stop in it: ${plainTell(tier0[1])}${Number(tier0[2]) > 1 ? `, ${tier0[2]} places` : ""}. The Flags tab shows where.`;
+  const stack = /^owner_stack: (\d+)/.exec(r);
+  if (stack) return `${stack[1]} AI tells from your editing rules are still in the copy. The Flags tab lists each one.`;
+  const grade = /^readability: Hemingway Grade (\d+).*?ceiling of Grade (\d+)/.exec(r);
+  if (grade) return `The piece reads at Grade ${grade[1]}; this format is written at Grade ${grade[2]} or below, in shorter words and shorter sentences.`;
+  if (/^tell_score\b/.test(r)) return "The piece carries too many machine-writing tells for its length. The Flags tab lists each one.";
+  return "The copy fails one of the machine checks. The Flags tab shows which.";
+}
+
+/** A hard gate as its plain limit, for the material a writer or a reviewer reads: "email one runs 100 words or fewer". Null for a gate with no plain form. */
+export function plainLimit(raw: string): string | null {
+  const g = parseGate(raw);
+  if (!g) return null;
+  const cold = g.scope === "cold_email";
+  switch (g.metric) {
+    case "words": return g.value !== null && (g.op === "<=" || g.op === "<") ? `${cold ? "email one, and each follow-up on its own, runs" : "each piece runs"} ${g.value} words or fewer` : null;
+    case "subject_words": return g.value !== null ? `the subject is ${g.value} words or fewer` : null;
+    case "email_one_links": return "email one carries no web address (a line that asks for a reply is not a link)";
+    case "questions": return g.value !== null ? `each email asks ${g.value === 1 ? "one question" : `${g.value} questions`} at most` : null;
+    case "sender_first": return "nothing before the sign-off introduces or describes the sender, and line one is about the reader";
+    case "stranger_quotes": return "no line quotes or cites a stranger (a forum, a thread, a commenter, a reviewer, an unnamed owner or customer)";
+    case "signoff_extra": return "the sign-off is the sender's first name alone, with a company beside it only when the user's instructions ask for one";
+    default: return null;
+  }
+}
+
 /** Every metric a hard gate may name. `item` metrics run per item (any failing item fails the gate); `aggregate` over the draft; `advisory` ones are model-judged and skipped here. */
 export const GATE_METRICS: Record<string, MetricDef> = {
   // size
-  chars: { kind: "item", text: true, note: "characters of all copy, blocks joined by newlines", compute: (c) => blocks(c.sections).map(({ block }) => textOf(block)).filter(Boolean).join("\n").length },
-  words: { kind: "item", text: true, note: "words excluding subject and preview blocks", compute: (c) => wordsIn(blocks(c.sections).filter(({ block }) => block.type !== "subject" && block.type !== "preview")) },
-  spoken_words: { kind: "item", text: true, note: "words in spoken blocks (no captions, labels, buttons, headings)", compute: (c) => wordsIn(blocks(c.sections).filter(({ block }) => !SPOKEN_EXCLUDED.has(block.type))) },
-  spot_words: { kind: "aggregate", note: "words in the `spot` section", compute: (c) => wordsIn(blocks(c.all.filter((s) => inBase(s, "spot")))) },
-  words_outside_recap: { kind: "item", note: "words outside the `recap` section, field blocks excluded", compute: (c) => wordsIn(blocks(c.sections.filter((s) => !inBase(s, "recap"))).filter(({ block }) => block.type !== "field")) },
-  sentences: { kind: "item", text: true, note: "sentence count over all copy", compute: (c) => sentences(blocks(c.sections).map(({ block }) => textOf(block)).join("\n\n")).length },
-  subject_chars: { kind: "item", note: "longest subject block", compute: (c) => maxChars(blocks(c.sections).filter(({ block }) => block.type === "subject")) },
-  subject_words: { kind: "item", note: "most words in a subject block", compute: (c) => { const s = blocks(c.sections).filter(({ block }) => block.type === "subject"); return s.length ? Math.max(...s.map(({ block }) => countWords(clean(block.text)))) : null; } },
-  headline_chars: { kind: "item", note: "longest headline block (or platform_field=headline)", compute: (c) => maxChars(headlineBlocks(c.sections)) },
-  description_chars: { kind: "item", note: "longest description (platform_field=description or paragraphs in `descriptions`)", compute: (c) => maxChars(descriptionBlocks(c.sections)) },
-  primary_text_chars: { kind: "item", note: "characters of the first block of each `primary_text` section (the text above the fold)", compute: (c) => {
+  chars: { kind: "item", plain: "characters", text: true, note: "characters of all copy, blocks joined by newlines", compute: (c) => blocks(c.sections).map(({ block }) => textOf(block)).filter(Boolean).join("\n").length },
+  words: { kind: "item", plain: "words", text: true, note: "words excluding subject and preview blocks", compute: (c) => wordsIn(blocks(c.sections).filter(({ block }) => block.type !== "subject" && block.type !== "preview")) },
+  spoken_words: { kind: "item", plain: "spoken words", text: true, note: "words in spoken blocks (no captions, labels, buttons, headings)", compute: (c) => wordsIn(blocks(c.sections).filter(({ block }) => !SPOKEN_EXCLUDED.has(block.type))) },
+  spot_words: { kind: "aggregate", plain: "words in the spot", note: "words in the `spot` section", compute: (c) => wordsIn(blocks(c.all.filter((s) => inBase(s, "spot")))) },
+  words_outside_recap: { kind: "item", plain: "words outside the order summary", note: "words outside the `recap` section, field blocks excluded", compute: (c) => wordsIn(blocks(c.sections.filter((s) => !inBase(s, "recap"))).filter(({ block }) => block.type !== "field")) },
+  sentences: { kind: "item", plain: "sentences", text: true, note: "sentence count over all copy", compute: (c) => sentences(blocks(c.sections).map(({ block }) => textOf(block)).join("\n\n")).length },
+  subject_chars: { kind: "item", plain: "characters in the subject line", note: "longest subject block", compute: (c) => maxChars(blocks(c.sections).filter(({ block }) => block.type === "subject")) },
+  subject_words: { kind: "item", plain: "words in the subject line", note: "most words in a subject block", compute: (c) => { const s = blocks(c.sections).filter(({ block }) => block.type === "subject"); return s.length ? Math.max(...s.map(({ block }) => countWords(clean(block.text)))) : null; } },
+  headline_chars: { kind: "item", plain: "characters in the longest headline", note: "longest headline block (or platform_field=headline)", compute: (c) => maxChars(headlineBlocks(c.sections)) },
+  description_chars: { kind: "item", plain: "characters in the longest description", note: "longest description (platform_field=description or paragraphs in `descriptions`)", compute: (c) => maxChars(descriptionBlocks(c.sections)) },
+  primary_text_chars: { kind: "item", plain: "characters in the main text above the fold", note: "characters of the first block of each `primary_text` section (the text above the fold)", compute: (c) => {
     const vals: number[] = [];
     for (const s of c.sections) {
       const bs = s.blocks.filter((b) => inBase(s, "primary_text") || field(b) === "primary_text");
@@ -2425,38 +3209,47 @@ export const GATE_METRICS: Record<string, MetricDef> = {
     return vals.length ? Math.max(...vals) : null;
   } },
   // counts
-  links: { kind: "item", text: true, note: "cta and button blocks plus URLs in other text", compute: (c) => linksIn(c.sections) },
-  email_one_links: { kind: "aggregate", text: true, note: "links in the lowest-indexed item (email one)", compute: (c) => { const idx = Math.min(...itemIndexes(c.all)); return linksIn(c.all.filter((s) => sectionItemIndex(s.section_id) === idx)); } },
-  body_urls: { kind: "item", text: true, note: "URLs in text outside the `first_comment` section", compute: (c) => blocks(c.sections.filter((s) => !inBase(s, "first_comment"))).reduce((n, { block }) => n + urlsIn(textOf(block)), 0) },
+  links: { kind: "item", plain: "links", text: true, note: "cta and button blocks plus URLs in other text", compute: (c) => linksIn(c.sections) },
+  email_one_links: { kind: "aggregate", plain: "links in the first email", text: true, note: "web addresses and linked buttons in email one (the lowest-indexed item, follow-ups left out); a line that asks for a reply is not a link", compute: (c) => {
+    const main = c.all.filter((s) => !ownPiece(s, c.spec));
+    if (!main.length) return null;
+    const idx = Math.min(...itemIndexes(main));
+    return realLinksIn(main.filter((s) => sectionItemIndex(s.section_id) === idx));
+  } },
+  body_urls: { kind: "item", plain: "web addresses in the post itself", text: true, note: "URLs in text outside the `first_comment` section", compute: (c) => blocks(c.sections.filter((s) => !inBase(s, "first_comment"))).reduce((n, { block }) => n + urlsIn(textOf(block)), 0) },
   first_comment_words: {
-    kind: "item", text: true, note: "words in the `first_comment` section, a link counted as one: the link and the one-line offer, never the terms (rule 16)",
+    kind: "item", plain: "words in the first comment", text: true, note: "words in the `first_comment` section, a link counted as one: the link and the one-line offer, never the terms (rule 16)",
     compute: (c) => blocks(c.sections.filter((s) => inBase(s, "first_comment"))).reduce((n, { block }) => {
       const t = textOf(block);
       return n + countWords(t.replace(new RegExp(LINK_SOURCE, "gi"), " ")) + urlsIn(t);
     }, 0),
   },
-  questions: { kind: "item", text: true, note: "question marks outside subject blocks and follow-ups (a follow-up is its own email)", compute: (c) => blocks(c.sections.filter((s) => !inBase(s, "followup"))).filter(({ block }) => block.type !== "subject").reduce((n, { block }) => n + (textOf(block).match(/\?/g) ?? []).length, 0) },
-  cta_count: { kind: "item", note: "cta and button blocks", compute: (c) => blocks(c.sections).filter(({ block }) => LINK_BLOCKS.has(block.type)).length },
-  presentation_ctas: { kind: "aggregate", note: "cta and button blocks in `presentation_*` sections", compute: (c) => blocks(c.all.filter((s) => sectionBaseId(s.section_id).startsWith("presentation_"))).filter(({ block }) => LINK_BLOCKS.has(block.type)).length },
-  replay_emails: { kind: "aggregate", note: "distinct items among `replay_email` sections", compute: (c) => distinctItems(c.all.filter((s) => inBase(s, "replay_email"))) },
-  emails: { kind: "aggregate", note: "distinct items in the draft", compute: (c) => distinctItems(c.all) },
-  variations: { kind: "aggregate", note: "distinct items in the draft", compute: (c) => distinctItems(c.all) },
-  items: { kind: "aggregate", note: "distinct items in the draft", compute: (c) => distinctItems(c.all) },
-  headline_count: { kind: "aggregate", note: "headline blocks", compute: (c) => headlineBlocks(c.all).length },
-  description_count: { kind: "aggregate", note: "description blocks", compute: (c) => descriptionBlocks(c.all).length },
-  fields: { kind: "item", note: "field blocks", compute: (c) => blocks(c.sections).filter(({ block }) => block.type === "field").length },
-  bullet_items: { kind: "item", note: "items across bullets blocks", compute: (c) => blocks(c.sections).filter(({ block }) => block.type === "bullets").reduce((n, { block }) => n + (block.items ?? []).length, 0) },
-  benefit_bullets: { kind: "item", note: "bullet items in `bullets` or `benefits` sections", compute: (c) => blocks(c.sections.filter((s) => inBase(s, "bullets", "benefits"))).filter(({ block }) => block.type === "bullets").reduce((n, { block }) => n + (block.items ?? []).length, 0) },
-  emoji_bullets: { kind: "item", text: true, note: "bullet items or lines opening with an emoji or check mark", compute: (c) => emojiBulletCount(c.sections) },
-  plans: { kind: "aggregate", note: "price blocks in `plans`/`plan` sections", compute: (c) => blocks(c.all.filter((s) => inBase(s, "plans", "plan"))).filter(({ block }) => block.type === "price").length },
+  questions: { kind: "item", plain: "questions", text: true, note: "question marks outside subject blocks, each email counted on its own (a follow-up is its own email)", compute: (c) => blocks(c.sections).filter(({ block }) => block.type !== "subject").reduce((n, { block }) => n + (textOf(block).match(/\?/g) ?? []).length, 0) },
+  sender_first: { kind: "item", plain: "sentences about you before the sign-off", note: "sentences that introduce or describe the sender before the sign-off, each email counted on its own; in email one, also a first sentence about the sender with no reader in it (docs/04 Section 9)", compute: (c) => senderLinesIn(c.sections, !c.sections.some((s) => ownPiece(s, c.spec)), c.people).length },
+  signoff_extra: { kind: "item", note: "words in the sign-off beyond the sender's first name, a closing word such as Thanks set aside; a company only where the user's instructions ask for it (docs/04 Section 9)", plain: "words in the sign-off beyond your first name", compute: (c) => signoffExtrasIn(c.sections, c.people) },
+  stranger_quotes: { kind: "item", plain: "lines that quote or cite a stranger", note: "sentences that quote or cite a stranger: a forum, a thread, a commenter, a reviewer, an unnamed owner or customer, or a quotation whose ledger row is audience language (docs/04 Section 9)", compute: (c) => strangerLinesIn(c.sections, c.claimTypes).length },
+  cta_count: { kind: "item", plain: "buttons and calls to action", note: "cta and button blocks", compute: (c) => blocks(c.sections).filter(({ block }) => LINK_BLOCKS.has(block.type)).length },
+  presentation_ctas: { kind: "aggregate", plain: "calls to action in the presentation", note: "cta and button blocks in `presentation_*` sections", compute: (c) => blocks(c.all.filter((s) => sectionBaseId(s.section_id).startsWith("presentation_"))).filter(({ block }) => LINK_BLOCKS.has(block.type)).length },
+  replay_emails: { kind: "aggregate", plain: "replay emails", note: "distinct items among `replay_email` sections", compute: (c) => distinctItems(c.all.filter((s) => inBase(s, "replay_email"))) },
+  emails: { kind: "aggregate", plain: "emails", note: "distinct items in the draft", compute: (c) => distinctItems(c.all) },
+  variations: { kind: "aggregate", plain: "versions", note: "distinct items in the draft", compute: (c) => distinctItems(c.all) },
+  items: { kind: "aggregate", plain: "pieces", note: "distinct items in the draft", compute: (c) => distinctItems(c.all) },
+  headline_count: { kind: "aggregate", plain: "headlines", note: "headline blocks", compute: (c) => headlineBlocks(c.all).length },
+  description_count: { kind: "aggregate", plain: "descriptions", note: "description blocks", compute: (c) => descriptionBlocks(c.all).length },
+  fields: { kind: "item", plain: "form fields", note: "field blocks", compute: (c) => blocks(c.sections).filter(({ block }) => block.type === "field").length },
+  bullet_items: { kind: "item", plain: "bullet points", note: "items across bullets blocks", compute: (c) => blocks(c.sections).filter(({ block }) => block.type === "bullets").reduce((n, { block }) => n + (block.items ?? []).length, 0) },
+  benefit_bullets: { kind: "item", plain: "bullet points on what the reader gets", note: "bullet items in `bullets` or `benefits` sections", compute: (c) => blocks(c.sections.filter((s) => inBase(s, "bullets", "benefits"))).filter(({ block }) => block.type === "bullets").reduce((n, { block }) => n + (block.items ?? []).length, 0) },
+  emoji_bullets: { kind: "item", plain: "bullet points that open on an emoji or a check mark", text: true, note: "bullet items or lines opening with an emoji or check mark", compute: (c) => emojiBulletCount(c.sections) },
+  plans: { kind: "aggregate", plain: "plans with a price", note: "price blocks in `plans`/`plan` sections", compute: (c) => blocks(c.all.filter((s) => inBase(s, "plans", "plan"))).filter(({ block }) => block.type === "price").length },
   // shares
-  close_share: { kind: "item", note: "words in `close` sections over all words", compute: (c) => { const total = wordsIn(blocks(c.sections)); return total ? wordsIn(blocks(c.sections.filter((s) => inBase(s, "close")))) / total : null; } },
-  product_first_share: { kind: "item", text: true, note: "words before the product's first mention over all words (the discovery before the pitch, Section 9); 1 when the piece is under 200 words or never names the product; needs the product's name", compute: (c) => {
+  close_share: { kind: "item", plain: "the close's share of the piece", share: "The close", note: "words in `close` sections over all words", compute: (c) => { const total = wordsIn(blocks(c.sections)); return total ? wordsIn(blocks(c.sections.filter((s) => inBase(s, "close")))) / total : null; } },
+  product_first_share: { kind: "item", plain: "the share of the piece before the product is named", share: "The part before the product is named", text: true, note: "words before the product's first mention over all words (the discovery before the pitch, Section 9); 1 when the piece is under 200 words or never names the product; needs the product's name", compute: (c) => {
     if (!c.productName) return null;
     const bs = blocks(c.sections).filter(({ block }) => block.type !== "subject" && block.type !== "preview");
     const total = wordsIn(bs);
     if (total < 200) return 1;
-    const name = c.productName.toLowerCase();
+    const name = productNameKey(c.productName);
+    if (!name) return null;
     let before = 0;
     for (const { block } of bs) {
       const t = textOf(block);
@@ -2466,7 +3259,7 @@ export const GATE_METRICS: Record<string, MetricDef> = {
     }
     return 1;
   } },
-  price_position_share: { kind: "item", note: "words before the first price block over all words", compute: (c) => {
+  price_position_share: { kind: "item", plain: "the share of the piece before the first price", share: "The part before the first price", note: "words before the first price block over all words", compute: (c) => {
     const bs = blocks(c.sections);
     const i = bs.findIndex(({ block }) => block.type === "price");
     if (i < 0) return null;
@@ -2474,21 +3267,21 @@ export const GATE_METRICS: Record<string, MetricDef> = {
     return total ? wordsIn(bs.slice(0, i)) / total : null;
   } },
   // booleans
-  no_markdown_headings: { kind: "item", text: true, note: "no paragraph or bullet text line starts with #", compute: (c) => !blocks(c.sections).some(({ block }) => !DISPLAY_TYPES.has(block.type) && /^\s{0,3}#{1,6}\s+\S/m.test(textOf(block))) },
-  no_submit_button: { kind: "item", note: "no button reads \"Submit\"", compute: (c) => !blocks(c.sections).some(({ block }) => block.type === "button" && /^\W*submit\W*$/i.test(clean(block.text))) },
-  no_coupon_field: { kind: "item", note: "no field names a coupon or promo code", compute: (c) => !blocks(c.sections).some(({ block }) => block.type === "field" && /coupon|promo|discount code/i.test(clean(block.text))) },
-  has_price: { kind: "item", text: true, note: "a currency amount appears", compute: (c) => /[$€£]\s?\d|\d\s?(?:USD|EUR|GBP|dollars)\b/i.test(blocks(c.sections).map(({ block }) => textOf(block)).join("\n")) },
-  stop_wording: { kind: "item", text: true, note: "the word STOP appears (carrier opt-out)", compute: (c) => /\bSTOP\b/.test(blocks(c.sections).map(({ block }) => textOf(block)).join("\n")) },
-  no_dollar_off: { kind: "item", text: true, note: "no \"$X off\"", compute: (c) => !/[$€£]\s?\d[\d,.]*\s*off\b/i.test(blocks(c.sections).map(({ block }) => textOf(block)).join("\n")) },
-  decline_present: { kind: "item", note: "a plain No link: a block in `no_link` or text starting \"No thanks\"", compute: (c) => blocks(c.sections).some(({ block, section }) => (inBase(section, "no_link") && clean(block.text).length > 0) || /^no[,.!]?\s+(?:thanks|thank you)/i.test(clean(block.text))) },
-  ftc_label: { kind: "item", note: "a label or disclosure block reading Ad, Advertisement or Paid Advertisement", compute: (c) => blocks(c.sections).some(({ block }) => (block.type === "label" || block.type === "disclosure") && /^\W*(?:ad|advertisement|paid advertisement)\W*$/i.test(clean(block.text))) },
-  not_only_contact_us: { kind: "item", note: "at least one cta or button that is not \"Contact us/sales\"", compute: (c) => { const ctas = blocks(c.sections).filter(({ block }) => LINK_BLOCKS.has(block.type)); return ctas.length ? ctas.some(({ block }) => !/contact (?:us|sales)|talk to sales/i.test(clean(block.text))) : null; } },
-  no_duplicate_headlines: { kind: "aggregate", note: "headline texts are distinct after normalisation", compute: (c) => { const hs = headlineBlocks(c.all).map(({ block }) => normalise(block.text)); return new Set(hs).size === hs.length; } },
-  no_all_caps_headlines: { kind: "aggregate", note: "no headline of two or more words set entirely in capitals", compute: (c) => !headlineBlocks(c.all).some(({ block }) => { const t = clean(block.text); return countWords(t) >= 2 && /[A-Z]/.test(t) && t === t.toUpperCase(); }) },
-  no_exclamation_headlines: { kind: "aggregate", note: "no exclamation mark in a headline (platform policy)", compute: (c) => !headlineBlocks(c.all).some(({ block }) => clean(block.text).includes("!")) },
+  no_markdown_headings: { kind: "item", plain: "A line starts with # marks; this format sets no heading that way.", text: true, note: "no paragraph or bullet text line starts with #", compute: (c) => !blocks(c.sections).some(({ block }) => !DISPLAY_TYPES.has(block.type) && /^\s{0,3}#{1,6}\s+\S/m.test(textOf(block))) },
+  no_submit_button: { kind: "item", plain: "A button reads Submit; it should say what the reader gets when he presses it.", note: "no button reads \"Submit\"", compute: (c) => !blocks(c.sections).some(({ block }) => block.type === "button" && /^\W*submit\W*$/i.test(clean(block.text))) },
+  no_coupon_field: { kind: "item", plain: "The form asks for a coupon or promo code; this format carries no such field.", note: "no field names a coupon or promo code", compute: (c) => !blocks(c.sections).some(({ block }) => block.type === "field" && /coupon|promo|discount code/i.test(clean(block.text))) },
+  has_price: { kind: "item", plain: "The piece states no price; this format states one.", text: true, note: "a currency amount appears", compute: (c) => /[$€£]\s?\d|\d\s?(?:USD|EUR|GBP|dollars)\b/i.test(blocks(c.sections).map(({ block }) => textOf(block)).join("\n")) },
+  stop_wording: { kind: "item", plain: "The message does not say how to stop getting messages (the word STOP).", text: true, note: "the word STOP appears (carrier opt-out)", compute: (c) => /\bSTOP\b/.test(blocks(c.sections).map(({ block }) => textOf(block)).join("\n")) },
+  no_dollar_off: { kind: "item", plain: "The piece offers a dollar amount off; this format states the price itself.", text: true, note: "no \"$X off\"", compute: (c) => !/[$€£]\s?\d[\d,.]*\s*off\b/i.test(blocks(c.sections).map(({ block }) => textOf(block)).join("\n")) },
+  decline_present: { kind: "item", plain: "The piece gives the reader no plain way to say no thanks.", note: "a plain No link: a block in `no_link` or text starting \"No thanks\"", compute: (c) => blocks(c.sections).some(({ block, section }) => (inBase(section, "no_link") && clean(block.text).length > 0) || /^no[,.!]?\s+(?:thanks|thank you)/i.test(clean(block.text))) },
+  ftc_label: { kind: "item", plain: "The piece carries no label that says it is an ad.", note: "a label or disclosure block reading Ad, Advertisement or Paid Advertisement", compute: (c) => blocks(c.sections).some(({ block }) => (block.type === "label" || block.type === "disclosure") && /^\W*(?:ad|advertisement|paid advertisement)\W*$/i.test(clean(block.text))) },
+  not_only_contact_us: { kind: "item", plain: "Every button asks him to contact you; at least one should say what he gets.", note: "at least one cta or button that is not \"Contact us/sales\"", compute: (c) => { const ctas = blocks(c.sections).filter(({ block }) => LINK_BLOCKS.has(block.type)); return ctas.length ? ctas.some(({ block }) => !/contact (?:us|sales)|talk to sales/i.test(clean(block.text))) : null; } },
+  no_duplicate_headlines: { kind: "aggregate", plain: "Two headlines say the same thing.", note: "headline texts are distinct after normalisation", compute: (c) => { const hs = headlineBlocks(c.all).map(({ block }) => normalise(block.text)); return new Set(hs).size === hs.length; } },
+  no_all_caps_headlines: { kind: "aggregate", plain: "A headline is set all in capitals.", note: "no headline of two or more words set entirely in capitals", compute: (c) => !headlineBlocks(c.all).some(({ block }) => { const t = clean(block.text); return countWords(t) >= 2 && /[A-Z]/.test(t) && t === t.toUpperCase(); }) },
+  no_exclamation_headlines: { kind: "aggregate", plain: "A headline has an exclamation mark, which this platform does not allow.", note: "no exclamation mark in a headline (platform policy)", compute: (c) => !headlineBlocks(c.all).some(({ block }) => clean(block.text).includes("!")) },
   // model-judged; listed so specs may name them, skipped here
-  single_idea: { kind: "advisory", note: "one idea per email: judged by the editorial reviewer", compute: () => null },
-  speaker_by_word: { kind: "advisory", note: "speaker identified by word 150: judged by the editorial reviewer", compute: () => null },
+  single_idea: { kind: "advisory", plain: "One idea per email, which the copy chief judges.", note: "one idea per email: judged by the editorial reviewer", compute: () => null },
+  speaker_by_word: { kind: "advisory", plain: "The speaker is named early, which the copy chief judges.", note: "speaker identified by word 150: judged by the editorial reviewer", compute: () => null },
 };
 
 export interface GateOutcome {
@@ -2522,15 +3315,13 @@ function fmt(v: MetricValue): string {
  * Evaluate the spec's hard gates. Unknown or advisory gates are reported with ok=null and never fail the draft.
  * With `textOnly`, metrics that need block types (cta, field, price, headline...) are skipped as well.
  */
-export function evaluateGates(sections: Section[], spec: FormatSpec, opts: { textOnly?: boolean; productName?: string | null } = {}): { failures: string[]; outcomes: GateOutcome[] } {
+export function evaluateGates(sections: Section[], spec: FormatSpec, opts: { textOnly?: boolean; productName?: string | null; claims?: GateClaim[]; exemptTerms?: string[] } = {}): { failures: string[]; outcomes: GateOutcome[] } {
   const outcomes: GateOutcome[] = [];
   const failures: string[] = [];
-  const byItem = new Map<number, Section[]>();
-  for (const s of sections) {
-    const i = sectionItemIndex(s.section_id);
-    byItem.set(i, [...(byItem.get(i) ?? []), s]);
-  }
-  const items = [...byItem.entries()].sort((a, b) => a[0] - b[0]);
+  const items = gateTargets(sections, spec);
+  const claimTypes = new Map((opts.claims ?? []).map((c) => [c.id.toLowerCase(), c.claim_type ?? ""] as const));
+  // the reader's and the sender's names, from the offer's marked exempt terms (draft/reader_facts.ts)
+  const people = gatePeopleOf(opts.exemptTerms);
 
   for (const raw of spec.hard_gates) {
     const g = parseGate(raw);
@@ -2547,11 +3338,11 @@ export function evaluateGates(sections: Section[], spec: FormatSpec, opts: { tex
       outcomes.push({ gate: raw, ok: null, actual: [], note: def.kind === "advisory" ? def.note : "needs block structure; skipped on raw text" });
       continue;
     }
-    const targets = def.kind === "aggregate" ? [sections] : items.map(([, ss]) => ss);
+    const targets = def.kind === "aggregate" ? [sections] : items;
     const actual: MetricValue[] = [];
     let ok: boolean | null = null;
     for (const target of targets) {
-      const v = def.compute({ sections: target, all: sections, spec, productName: opts.productName ?? null });
+      const v = def.compute({ sections: target, all: sections, spec, productName: opts.productName ?? null, claimTypes, people });
       actual.push(v);
       const r = compare(v, g.op, g.value);
       if (r === false) ok = false;
@@ -2579,7 +3370,7 @@ export const GRADE_CEILING_BY_FORMAT: Partial<Record<FormatSpec["id"], number>> 
 /** Fewer words than this and the grade is noise. */
 export const GRADE_MIN_WORDS = 40;
 
-export function analyzeDraft(sections: Section[], spec: FormatSpec, opts: { textOnly?: boolean; exemptTerms?: string[]; toolNames?: string[]; openings?: boolean; productName?: string | null } = {}): MechanicalReport {
+export function analyzeDraft(sections: Section[], spec: FormatSpec, opts: { textOnly?: boolean; exemptTerms?: string[]; toolNames?: string[]; openings?: boolean; productName?: string | null; claims?: GateClaim[] } = {}): MechanicalReport {
   const units = unitsOf(sections);
   const wordCountAll = draftWordCount({ sections });
   const allText = units.map((u) => u.text).join("\n\n");
@@ -2587,7 +3378,7 @@ export function analyzeDraft(sections: Section[], spec: FormatSpec, opts: { text
   const proseText = units.filter((u) => u.kind !== "display").map((u) => u.text).join("\n\n");
 
   const { flags, score, tier0, owner, ownerStack } = detectTells(units, spec, words, opts.exemptTerms ?? [], { toolNames: opts.toolNames, openings: opts.openings, productName: opts.productName });
-  const gates = evaluateGates(sections, spec, { textOnly: opts.textOnly, productName: opts.productName ?? null });
+  const gates = evaluateGates(sections, spec, { textOnly: opts.textOnly, productName: opts.productName ?? null, claims: opts.claims, exemptTerms: opts.exemptTerms });
 
   const cadence_cv = sentenceLengthCV(proseText);
   const cadence_flag = words >= 300 && cadence_cv !== null && cadence_cv < spec.cadence_floor_cv;

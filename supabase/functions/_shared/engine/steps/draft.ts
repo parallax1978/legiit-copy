@@ -15,12 +15,14 @@ import { DraftOutput, LeadVariant, Section, SectionDraft } from "../schemas/draf
 import type { LeadType } from "../schemas/common.ts";
 import { ArgumentOutput } from "../schemas/argument.ts";
 import { retrieve, formatExamplesForPrompt } from "../retrieval.ts";
-import { draftPrompt, type DraftArgs } from "../prompts/draft.v29.ts";
+import { draftPrompt, type DraftArgs } from "../prompts/draft.v30.ts";
 import { videoDraftPrompt } from "../prompts/video_draft.v1.ts";
 import { videoBriefOf } from "../video/brief.ts";
 import { describePlan, planDraft, type DraftCall } from "../draft/plan.ts";
 import { SEQUENCE_ROLES, sectionBaseId } from "../formats/index.ts";
-import { evaluateGates } from "../tells.ts";
+import { deskGate, evaluateGates, type GateClaim, parseGate, plainGate, senderFirstLines, signoffExtraLines, strangerQuoteLines } from "../tells.ts";
+import { exemptTermsFor, readsDeskRules } from "../draft/reader_facts.ts";
+import type { FormatSpec } from "../formats/spec.ts";
 import { parseOptions } from "../draft/options.ts";
 import { interrogate, knownClaimIds, targetAwareness, unknownLedgerRefs, usableClaims } from "../draft/ledger.ts";
 import { LEAD_IDS, openingLeadTypes } from "../draft/leads.ts";
@@ -35,10 +37,26 @@ export const LeadsDraft = z.object({ leads: z.array(LeadVariant), ledger_refs_us
 /** A whole short piece in one call: every part but the opening, and the three openings. */
 export const WholeDraft = z.object({ sections: z.array(Section), leads: z.array(LeadVariant), ledger_refs_used: z.array(z.string()), needs_source: z.array(z.string()) });
 
-/** A gate's failure in the writer's words, where the gate's name alone would not say what to do. */
-export function explainGate(failure: string): string {
+/**
+ * A gate's failure in the writer's words, where the gate's name alone would not say what to do. With `piece`, a
+ * format that opens on the reader or quotes no stranger (docs/04 Section 9) reads each failure as a plain sentence,
+ * with the sentences the sender gate or the stranger gate counted and what to do with them.
+ */
+export function explainGate(failure: string, piece?: { sections: Section[]; spec: FormatSpec; claims?: GateClaim[]; exemptTerms?: string[] }): string {
   if (failure.includes("product_first_share")) return `${failure}: the product is named too early. The discovery comes first (why the usual way keeps failing him, as what you found, two to four sentences, a scene when there is one), so the product arrives as the answer to the question he is now asking; in a piece this long its name waits for the middle.`;
-  return failure;
+  if (!piece || !readsDeskRules(piece.spec)) return failure;
+  const metric = parseGate(failure.replace(/\s*\(actual [^)]*\)\s*$/, ""))?.metric;
+  const quoted = (lines: string[]) => (lines.length ? ` In your draft: ${Array.from(new Set(lines)).map((l) => `"${l}"`).join(" ")}.` : "");
+  if (metric === "sender_first") {
+    return `${deskGate(failure)}${quoted(senderFirstLines(piece.sections, piece.spec, piece.exemptTerms))} Cut each one, or say it as what this reader gets, done for his own business; the sender's trade with "like yours" added is still the sender's trade. Line one states the fact that puts him on the list, and the first name in the sign-off is all the piece says of the sender.`;
+  }
+  if (metric === "stranger_quotes") {
+    return `${deskGate(failure)}${quoted(strangerQuoteLines(piece.sections, piece.spec, piece.claims ?? []))} Say what his market does as your own plain sentence, with no quotation marks, no source, no tag and no number the facts do not hold.`;
+  }
+  if (metric === "signoff_extra") {
+    return `${deskGate(failure)}${quoted(signoffExtraLines(piece.sections, piece.spec, piece.exemptTerms))} Sign with the sender's first name alone; his company stands beside it only when the user's instructions for this piece ask for it.`;
+  }
+  return deskGate(failure);
 }
 
 /** Wall-clock estimate for one model call; the budget check uses it for the next group. */
@@ -290,14 +308,24 @@ export async function runDraft(ctx: StepContext, deps: DraftDeps): Promise<StepR
     const leadSpec = only.kind === "whole" ? spec.sections.find((s) => s.id === only.lead!.id) : undefined;
     const withOpening = (sections: Section[], ls: LeadVariantT[] | null) => orderSections(spec, only.kind === "whole" && ls ? [...sections, provisionalLeadSection(only.lead!.id, leadSpec?.name ?? null, ls)] : sections);
     let failures: string[] = [];
+    const claims = ctx.claims ?? [];
+    const checked = withOpening(drafted, leads);
+    // the offer's own words with the reader's and the sender's names among them: the sender gate and the sign-off gate
+    // read them as the mechanical step does
+    const exemptTerms = exemptTermsFor(ctx);
     try {
-      failures = evaluateGates(withOpening(drafted, leads), spec, { productName: video ? null : ctx.brief?.product_name ?? ctx.offer?.name ?? null }).failures;
+      // the ledger rows say whose words a quotation's tag holds (the gate for a piece that quotes no stranger)
+      failures = evaluateGates(checked, spec, { productName: video ? null : ctx.brief?.product_name ?? ctx.offer?.name ?? null, claims, exemptTerms }).failures;
     } catch (e) {
       console.warn("hard gates skipped:", e instanceof Error ? e.message : e);
     }
     if (failures.length) {
-      await ctx.progress(`Hard gates failed (${failures.join("; ")}); redrafting once`);
-      const note = `The format's machine-checked hard gates failed on your draft: ${failures.map(explainGate).join("; ")}. Fix exactly these and return the whole draft again.`;
+      // the user reads this line: each limit as a plain sentence, never a gate's id
+      await ctx.progress(`The draft missed a fixed limit of this format and is being written once more. ${failures.map((f) => plainGate(f)).join(" ")}`);
+      const explained = failures.map((f) => explainGate(f, { sections: checked, spec, claims, exemptTerms }));
+      const note = readsDeskRules(spec)
+        ? `The format's machine-checked limits failed on your draft. ${explained.join(" ")} Fix exactly these and return the whole draft again.`
+        : `The format's machine-checked hard gates failed on your draft: ${explained.join("; ")}. Fix exactly these and return the whole draft again.`;
       if (only.kind === "whole") {
         const r = await runWhole(only, 0, note);
         drafted.splice(0, drafted.length, ...r.sections);

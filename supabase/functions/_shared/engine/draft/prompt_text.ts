@@ -14,7 +14,7 @@ import { FORMAT_SPECS } from "../prompts/standard.ts";
 import { provenanceNote } from "../prompts/intake.v1.ts";
 import { readerText } from "./ledger.ts";
 import { stripNeverTells } from "./never_tells.ts";
-import { ownerTellsIn } from "../tells.ts";
+import { opensOnReader, ownerTellsIn, plainLimit } from "../tells.ts";
 
 const clip = (s: string | null | undefined, n: number) => (s ? (s.length > n ? s.slice(0, n - 1) + "…" : s) : "");
 const j = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "string" ? v : JSON.stringify(v));
@@ -151,16 +151,23 @@ export function verbatimLedgerTags(claims: (Pick<ClaimRow, "id" | "claim_type" |
   return m;
 }
 
-export function dossierText(d: Dossier | null, opts: { maxVerbatims?: number; claims?: (Pick<ClaimRow, "id" | "claim_type" | "claim_text"> & { user_decision?: string | null })[] } = {}): string {
+/**
+ * `quoteNone`: the piece quotes and cites no stranger (docs/04 Section 9, the cold email). The verbatims are then read
+ * as what the reader's market lives with, shown with no tag to quote them by.
+ */
+export function dossierText(d: Dossier | null, opts: { maxVerbatims?: number; quoteNone?: boolean; claims?: (Pick<ClaimRow, "id" | "claim_type" | "claim_text"> & { user_decision?: string | null })[] } = {}): string {
   if (!d) return "RESEARCH DOSSIER: none. No verbatims are available: describe the reader's situation only from the plain facts of the work every reader in this market does (rule 2), with no invented number, name or event; raise no objection the brief does not name; tell no story the brief or ledger does not hold. Sell the result on the brief and the ledger (rule 8).";
   const maxV = opts.maxVerbatims ?? 80;
   const themed = new Set(d.themes.flatMap((t) => t.verbatim_ids));
   const verbatims = [...d.verbatims].sort((a, b) => Number(themed.has(b.id)) - Number(themed.has(a.id))).slice(0, maxV);
   const tags = verbatimLedgerTags(opts.claims ?? []);
   const tagOf = (text: string) => {
-    const id = tags.get(verbatimKey(text));
+    const id = opts.quoteNone ? null : tags.get(verbatimKey(text));
     return id ? ` [[L:${id}]]` : "";
   };
+  const verbatimRule = opts.quoteNone
+    ? `exact wording: what the reader's market lives with and the words that matter to it. This piece quotes no one and credits no line to a forum, a thread, a commenter, a reviewer or an unnamed owner or customer, so no verbatim is quoted or attributed in it, tag or no tag, and a line that does is a fault. What these say about the market is said in the speaker's own plain sentence, at full strength, with no tag; it needs no ledger row when it holds no number, no name and no share of the market, and it is never stretched into a share no verbatim counts`
+    : `exact wording: what the reader lived and the words that matter to them; say that thing plainly, in the speaker's words, at full strength, with the details a verbatim, the story inventory or the plain facts of the reader's work hold (in the body as the reader's situation or what it costs him; in a hook never as an account of something the reader did, Section 3), never sized down ("some of your," "a few") and never stretched into a share of the market no verbatim counts; borrow a verbatim's own words only where they are vivid and specific, never its survey wording ("poor results," "for the price") and never hedged; never paraphrase into generic emotion words; a verbatim with a ledger tag beside it may be quoted and carries that tag; one with no tag is never quoted or attributed ("one buyer wrote," "a reviewer said"), rule 11`;
   const out = [
     `RESEARCH DOSSIER`,
     `speaker: ${d.speaker.name ?? "unnamed"}${d.speaker.role ? `, ${d.speaker.role}` : ""}${d.speaker.stake ? `; stake: ${d.speaker.stake}` : ""}`,
@@ -172,7 +179,7 @@ export function dossierText(d: Dossier | null, opts: { maxVerbatims?: number; cl
     d.first_week_experience ? `first-week experience: ${d.first_week_experience}` : "first-week experience: unknown",
     d.refund_history ? `refund history: ${d.refund_history}` : "",
     `THEMES: ${d.themes.map((t) => `${t.name} [${t.tag}, n=${t.count}, ${t.confidence}] ← ${t.verbatim_ids.slice(0, 5).join(",")}`).join(" | ") || "none"}`,
-    `VERBATIMS (exact wording: what the reader lived and the words that matter to them; say that thing plainly, in the speaker's words, at full strength, with the details a verbatim, the story inventory or the plain facts of the reader's work hold (in the body as the reader's situation or what it costs him; in a hook never as an account of something the reader did, Section 3), never sized down ("some of your," "a few") and never stretched into a share of the market no verbatim counts; borrow a verbatim's own words only where they are vivid and specific, never its survey wording ("poor results," "for the price") and never hedged; never paraphrase into generic emotion words; a verbatim with a ledger tag beside it may be quoted and carries that tag; one with no tag is never quoted or attributed ("one buyer wrote," "a reviewer said"), rule 11):\n${verbatims.map((v) => `  ${v.id}${tagOf(v.text)} [${v.tags.join(",")}${v.desire_cluster ? `; cluster ${v.desire_cluster}` : ""}${v.date ? `; ${v.date}` : ""}] "${clip(v.text, 400)}"`).join("\n") || "  none"}`,
+    `VERBATIMS (${verbatimRule}):\n${verbatims.map((v) => `  ${v.id}${tagOf(v.text)} [${v.tags.join(",")}${v.desire_cluster ? `; cluster ${v.desire_cluster}` : ""}${v.date ? `; ${v.date}` : ""}] "${clip(v.text, 400)}"`).join("\n") || "  none"}`,
     `OBJECTION MAP (the only objections the copy may raise or answer):\n${d.objection_map.map((o) => `  - ${o.text} ← ${o.verbatim_ids.join(",")}`).join("\n") || "  none: raise no objections"}`,
     `PROOF INVENTORY:\n${d.proof_inventory.map((p) => `  - [${p.grade}] ${p.evidence_type}: ${p.claim}${p.ledger_ref ? ` → [[L:${p.ledger_ref}]]` : " (no ledger row: not citable)"}${p.source ? ` src ${p.source}` : ""}`).join("\n") || "  none"}`,
     `STORY INVENTORY (the only stories the copy may tell):\n${d.story_inventory.map((s) => `  - ${s.event}${s.date ? ` (${s.date})` : ""}${s.numbers ? `; numbers: ${s.numbers}` : ""}${s.people ? `; people: ${s.people}` : ""}${s.source ? `; src ${s.source}` : ""}`).join("\n") || "  none: no story lead is possible"}`,
@@ -254,7 +261,8 @@ export function formatRulesText(spec: FormatSpec): string {
     `length band: ${spec.length_band_words[0]}-${spec.length_band_words[1]} words`,
     `standard: ${formatParagraph(spec)}`,
     `skim path block types: ${spec.skim_path_block_types.join(", ")}`,
-    `hard gates (checked by machine): ${spec.hard_gates.join("; ") || "none"}`,
+    // a piece that opens on the reader has gates whose ids do not say what they count (email one alone, web addresses only): said in plain words
+    `hard gates (checked by machine): ${(opensOnReader(spec) ? spec.hard_gates.map((g) => plainLimit(g) ?? g) : spec.hard_gates).join("; ") || "none"}`,
     `formatting: ${spec.allow_markdown_headings ? "markdown headings allowed" : "no markdown headings"}; no em dashes, emojis or hashtags (Section 7.1); ${spec.allow_caps ? "caps allowed at human rates" : "no caps"}`,
     spec.platform_limits ? `platform limits: ${Object.entries(spec.platform_limits).map(([k, v]) => `${k}=${v}`).join(", ")}` : "",
     spec.multi_item ? `items: ${spec.multi_item.min}-${spec.multi_item.max} ${spec.multi_item.item_name}s${spec.multi_item.item_roles ? `; roles in order: ${spec.multi_item.item_roles.join(", ")}` : ""}` : "",

@@ -12,10 +12,11 @@ import { videoBriefOf } from "../video/brief.ts";
 import type { StepContext, StepResult } from "./types.ts";
 import type { FormatSpec } from "../formats/spec.ts";
 import { TellEditCall, TellEditOutput, TellEditPartial, type TellEditAuditItem, type TellEditPoint } from "../schemas/tell_edit.ts";
-import { tellEditPrompt, type TellEditArgs } from "../prompts/tell_edit.v18.ts";
-import { exemptTermsFrom, toolNamesFrom } from "../tells.ts";
+import { tellEditPrompt, type TellEditArgs } from "../prompts/tell_edit.v19.ts";
+import { firstLinesOf, lineOneOf, offerOwnWords, toolNamesFrom } from "../tells.ts";
+import { exemptTermsFor } from "../draft/reader_facts.ts";
 import { shapeTextForDraft } from "../draft/shape.ts";
-import { applyEdits, backstopUnits, coupletFindings, editableUnits, flatCadence, groupUnits, ledgerWordingFindings, openingFindings, openPoints, ownerTellCount, promiseStems, rebuildDraft, repeatFindings, sentenceTagged, statesPromise, stillStands, stripNeverTells, syncChosenLead, unitFindings, type EditUnit, type TellEdit } from "../draft/tell_edit.ts";
+import { applyEdits, backstopUnits, coupletFindings, editableUnits, flatCadence, groupUnits, ledgerWordingFindings, openingFindings, openPoints, ownerTellCount, promiseStems, rebuildDraft, repeatFindings, sentenceTagged, statesPromise, stillStands, stripNeverTells, syncChosenLead, unitFindings, type EditUnit, type PieceEdit, type TellEdit } from "../draft/tell_edit.ts";
 import { Candidate } from "../schemas/argument.ts";
 import { REPEAT_FAMILIES } from "../tells.ts";
 import { ChosenOffer } from "../schemas/offer.ts";
@@ -89,9 +90,14 @@ export async function runTellEdit(ctx: StepContext, deps: { call: typeof callSte
   // a passage rewrite of the opening edits the lead section; the chosen lead follows it before the units are built
   const source = syncChosenLead(latestDraftOutput(ctx), spec);
   const version = ctx.latestDraft!.version;
-  const exemptTerms = exemptTermsFrom(ctx.offer.name, ctx.brief?.product_name);
+  // the offer's own words, and beside them the reader's own state and words as the user gave them (marked terms): a
+  // line that states the reader is a fact on file, never a weakening admission the edit cuts (docs/04 Section 9)
+  const exemptTerms = exemptTermsFor(ctx);
+  const ownWords = offerOwnWords(exemptTerms);
+  // what an edit is held to in a piece that opens on the reader: the reader's state stays, the sender stays out
+  const piece: PieceEdit = { exemptTerms, spec, lineOneRef: lineOneOf(source.sections, spec)?.blockId ?? null, firstLineRefs: firstLinesOf(source.sections, spec).map((l) => l.blockId) };
   // the tools and metrics the comparative ledger rows name join the talking-tool rule's nouns (tells.ts toolNamesFrom)
-  const toolNames = toolNamesFrom(ctx.claims ?? [], exemptTerms);
+  const toolNames = toolNamesFrom(ctx.claims ?? [], ownWords);
   // the product's name: the opening rule for a product pointed at before it is introduced (tells.ts unintroduced_product)
   const productName = videoBriefOf(ctx.offer) ? null : ctx.brief?.product_name ?? ctx.offer?.name ?? null; // a video has no product
   const before = ownerTellCount(source, spec, exemptTerms, toolNames, productName);
@@ -154,16 +160,17 @@ export async function runTellEdit(ctx: StepContext, deps: { call: typeof callSte
     const mine = () => units.filter((u) => refs.has(u.ref));
     // the checker's list for this group: each text's own tells, what the whole piece says twice, and the opening tells
     // of each lead in its place (or of each piece's opening)
-    const openingsIn = (all: EditUnit[]) => openingFindings(all, source, spec, toolNames, productName).filter((f) => refs.has(f.ref));
+    const openingsIn = (all: EditUnit[]) => openingFindings(all, source, spec, toolNames, productName, exemptTerms).filter((f) => refs.has(f.ref));
     const findingsFor = (all: EditUnit[]) => {
       const mine = all.filter((u) => refs.has(u.ref));
-      return [...unitFindings(mine, spec, exemptTerms), ...openingsIn(all).map(({ ref, tell, example }) => ({ ref, tell, example })), ...repeatFindings(all, source, spec, exemptTerms, promise).filter((f) => refs.has(f.ref)), ...coupletFindings(all, source, spec).filter((f) => refs.has(f.ref)), ...ledgerWordingFindings(mine, ctx.claims, spec)];
+      return [...unitFindings(mine, spec, exemptTerms), ...openingsIn(all).map(({ ref, tell, example }) => ({ ref, tell, example })), ...repeatFindings(all, source, spec, ownWords, promise).filter((f) => refs.has(f.ref)), ...coupletFindings(all, source, spec).filter((f) => refs.has(f.ref)), ...ledgerWordingFindings(mine, ctx.claims, spec)];
     };
     const args: TellEditArgs = {
       draft: source,
       units: mine(),
       findings: findingsFor(units),
-      exemptTerms,
+      // the request names the offer's own words; the reader's own state reaches the editor as the reader facts
+      exemptTerms: ownWords,
       groupIndex: gi,
       groupTotal: groups.length,
       retryNote: null,
@@ -174,7 +181,7 @@ export async function runTellEdit(ctx: StepContext, deps: { call: typeof callSte
     const res = await deps.call(ctx, "tell_edit", tellEditPrompt, args, TellEditCall, `tell edit${groups.length > 1 ? ` ${gi + 1}/${groups.length}` : ""}`);
     model = res.model;
     const unitsBefore = units;
-    let r = applyInGroup(units, res.output.edits, refs, spec.family, promise, rowText);
+    let r = applyInGroup(units, res.output.edits, refs, spec.family, promise, rowText, piece);
     const listed = (res.output.audit ?? []).filter((x) => refs.has(refOf(x.ref)));
     audit.push(...listed);
     // the model's summary lines stand only when all its edits landed; otherwise the landed edits' own labels say what changed
@@ -203,7 +210,7 @@ export async function runTellEdit(ctx: StepContext, deps: { call: typeof callSte
         const current = r.units.filter((u) => refs.has(u.ref));
         const retry = await deps.call(ctx, "tell_edit", tellEditPrompt, { ...args, units: current, findings: findingsFor(r.units), retryNote: note }, TellEditCall, `tell edit${groups.length > 1 ? ` ${gi + 1}/${groups.length}` : ""} (retry)`);
         model = retry.model;
-        const again = applyInGroup(r.units, retry.output.edits, refs, spec.family, promise, rowText);
+        const again = applyInGroup(r.units, retry.output.edits, refs, spec.family, promise, rowText, piece);
         whatChanged.push(...summaryOf(retry.output.what_changed, again.applied, again.rejected.length > 0));
         r = { units: again.units, applied: [...r.applied, ...again.applied], rejected: [...r.rejected, ...again.rejected] };
         // a line the retry kept on purpose is kept; one it left again is reported
@@ -266,9 +273,9 @@ function summaryOf(lines: string[], landed: TellEdit[], refused: boolean): strin
 }
 
 /** applyEdits for one group: an edit naming a text outside the group is refused with its reason, never dropped silently. */
-function applyInGroup(units: EditUnit[], edits: TellEdit[], refs: Set<string>, family?: FormatSpec["family"], promise?: Set<string>, rowText?: (id: string) => string | undefined): ReturnType<typeof applyEdits> {
+function applyInGroup(units: EditUnit[], edits: TellEdit[], refs: Set<string>, family?: FormatSpec["family"], promise?: Set<string>, rowText?: (id: string) => string | undefined, piece: PieceEdit = {}): ReturnType<typeof applyEdits> {
   const outside = edits.filter((e) => !refs.has(refOf(e.ref)));
-  const r = applyEdits(units, edits.filter((e) => !outside.includes(e)), family, promise, rowText);
+  const r = applyEdits(units, edits.filter((e) => !outside.includes(e)), family, promise, rowText, piece);
   return { ...r, rejected: [...outside.map((e) => ({ ...e, reason: `no text in this part has the reference ${e.ref}` })), ...r.rejected] };
 }
 

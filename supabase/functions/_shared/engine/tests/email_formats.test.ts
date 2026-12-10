@@ -40,9 +40,11 @@ Deno.test("email specs: the opening starts on one fact in the speaker's world an
   for (const spec of EMAIL) {
     for (const t of positive(spec)) assert(!/something that happened to (?:them|the reader)|about the reader, not the sender|a concrete noun, number or scene/i.test(t), `${spec.id}: ${t}`);
   }
-  // the cold email's reason to write is a fact the user gave, said as what the sender saw; with none, who he is and why
+  // the cold email's line one is about the reader (the owner's rule of 2026-12-10): the fact the user gave that puts him
+  // on the list; with none, a fact of his trade or a question, never who the sender is and why he writes
   const why = section(FORMATS.cold_email, "observation");
-  assert(why.must.some((m) => m.includes("the who-and-why line when there is none")));
+  assert(why.must.some((m) => m.startsWith("the first sentence has the reader or his business as its topic")));
+  assert(!everything(FORMATS.cold_email).some((t) => /who-and-why|who the sender is and why he writes to/.test(t)));
   assert(why.must_not.some((m) => m.startsWith("an observation, detail, name or number the user did not give")));
 });
 
@@ -61,7 +63,7 @@ Deno.test("email specs: a proof slot never invents, confesses or asks, and the l
   assert(section(FORMATS.email_single, "signoff").must_not.includes("a second link, in the P.S. or anywhere else"));
   assert(section(FORMATS.email_sequence, "next_open").must_not.includes("a second link"));
   // the cold email's limits follow the measured range (Gong: 50-100 words, subjects of 1-4 words)
-  assertEquals(FORMATS.cold_email.hard_gates, ["cold_email.words<=100", "cold_email.subject_words<=4", "cold_email.email_one_links==0", "cold_email.questions<=1"]);
+  assertEquals(FORMATS.cold_email.hard_gates, ["cold_email.words<=100", "cold_email.subject_words<=4", "cold_email.email_one_links==0", "cold_email.questions<=1", "cold_email.sender_first==0", "cold_email.stranger_quotes==0", "cold_email.signoff_extra==0"]);
   assertEquals(section(FORMATS.cold_email, "subject").band_words, [1, 4]);
 });
 

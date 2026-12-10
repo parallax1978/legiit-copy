@@ -11,10 +11,10 @@ import type { Block, DraftOutput, Section } from "../schemas/draft.ts";
 import type { LeadType } from "../schemas/common.ts";
 import { LEDGER_TAG, NEEDS_SOURCE_TAG } from "../schemas/common.ts";
 import type { FormatSpec } from "../formats/spec.ts";
-import { analyzeDraft, blankQuotes, countWords, DISPLAY_TYPES, headlineLike, isTitleCaseLine, LINK_SOURCE, openingTellsIn, type OpeningTell, pieceOfSection, REPEAT_FAMILIES, REPEAT_SKIP, repeatedRuns, sloganCoupletPairs, TELLS } from "../tells.ts";
+import { analyzeDraft, blankQuotes, countWords, DISPLAY_TYPES, fixFor, headlineLike, isTitleCaseLine, LINK_SOURCE, opensOnReader, opensOnSender, openingTellsIn, type OpeningTell, pieceOfSection, REPEAT_FAMILIES, REPEAT_SKIP, repeatedRuns, senderLinesOf, signoffExtras, sloganCoupletPairs, TELLS } from "../tells.ts";
 import { ONE_LINE_OFFER_FAMILIES } from "./prompt_text.ts";
 import { stripNeverTells } from "./never_tells.ts";
-import { admissionsAdded } from "./admissions.ts";
+import { admissionsAdded, keepsReaderState, readerStatesIn } from "./admissions.ts";
 
 export { removeEmojis, removeHashtags, replaceEmDashes, stripNeverTells } from "./never_tells.ts";
 import { assembleDraft, provisionalLeadSection } from "./assemble.ts";
@@ -250,6 +250,22 @@ export interface EditContext {
   family?: FormatSpec["family"];
   /** a ledger row's claim text and precision by id: a share word ("some", "most") is precision only when a cited row holds it */
   rowText?: (id: string) => string | undefined;
+  /** the offer's exempt terms, the reader's own state among them (draft/reader_facts.ts): his state is no admission */
+  exemptTerms?: string[];
+  /** the piece opens on the reader (docs/04 Section 9): the line that states his state is a fact on file, and no edit words it away */
+  keepsReader?: boolean;
+}
+
+/**
+ * What an edit of a piece that opens on the reader is held to, beside the guards every edit passes: the offer's
+ * exempt terms with the reader's own state among them, the format, and the text that holds line one of email one.
+ */
+export interface PieceEdit {
+  exemptTerms?: string[];
+  spec?: FormatSpec | null;
+  lineOneRef?: string | null;
+  /** the texts that hold the first line of each piece (email one and each follow-up): no edit turns one toward the sender */
+  firstLineRefs?: string[];
 }
 
 const blankMarks = (t: string) => t.replace(MARK_RE, (m) => " ".repeat(m.length));
@@ -364,8 +380,14 @@ export function guardEdit(before: string, after: string, ctx?: EditContext): str
   if (!before.trim()) return "empty before";
   // a weakening admission may be cut, never written or reworded (rule 12): "a planned subscription" never becomes
   // "a subscription that hasn't launched yet"
-  const admitted = admissionsAdded(before, after);
+  // the reader's own state, as the user gave it, is no admission: rule 12 is about the product (docs/04 Section 9)
+  const admitted = admissionsAdded(before, after, ctx?.exemptTerms);
   if (admitted.length) return `a weakening admission was added ("${admitted[0]}"); rule 12 cuts one, an edit never writes one`;
+  // and in a piece that opens on him, the words that state it stay: they are the fact that puts him on the list
+  if (ctx?.keepsReader && ctx.exemptTerms?.length) {
+    const had = readerStatesIn(before, ctx.exemptTerms);
+    if (had.length && !keepsReaderState(after, ctx.exemptTerms)) return `the words "${had[0]}" state the reader as the user gave him: his state now, a fact on file, never a weakening admission. They stay`;
+  }
   if (multiset(anchoredMarks(before)) !== multiset(anchoredMarks(after)) && !factFreeSentenceCut(before, after, ctx)) return "a ledger tag or NEEDS SOURCE mark was added, dropped, changed or moved to another fact";
   if (BROKEN_TAG_RE.test(after)) return "a ledger tag is malformed";
   // the count in a count windup ("I'd ask two things", "It takes seven steps, and") is the tell, not a fact: it may go, never change
@@ -487,7 +509,8 @@ function halfSentenceCut(text: string, index: number, found: string, after: stri
 }
 
 /** Apply the editor's edits in order; each must find its span, pass the guards and leave the text changed. */
-export function applyEdits(units: EditUnit[], edits: TellEdit[], family?: FormatSpec["family"], promise?: Set<string>, rowText?: EditContext["rowText"]): { units: EditUnit[]; applied: TellEdit[]; rejected: RejectedEdit[] } {
+export function applyEdits(units: EditUnit[], edits: TellEdit[], family?: FormatSpec["family"], promise?: Set<string>, rowText?: EditContext["rowText"], piece: PieceEdit = {}): { units: EditUnit[]; applied: TellEdit[]; rejected: RejectedEdit[] } {
+  const readerFirst = !!piece.spec && opensOnReader(piece.spec);
   const out = units.map((u) => ({ ...u }));
   const byRef = new Map(out.map((u) => [u.ref, u]));
   const applied: TellEdit[] = [];
@@ -513,7 +536,7 @@ export function applyEdits(units: EditUnit[], edits: TellEdit[], family?: Format
       continue;
     }
     const found = u.text.slice(at.index, at.index + at.length);
-    const ctx: EditContext = { text: u.text, at: at.index, family, rowText };
+    const ctx: EditContext = { text: u.text, at: at.index, family, rowText, exemptTerms: piece.exemptTerms, keepsReader: readerFirst };
     const why = halfSentenceCut(u.text, at.index, found, e.after) ?? guardEdit(found, e.after, ctx);
     if (why) {
       rejected.push({ ...e, reason: why });
@@ -527,6 +550,18 @@ export function applyEdits(units: EditUnit[], edits: TellEdit[], family?: Format
     const whole = multiset(expected) !== multiset(anchoredMarks(next)) ? "a ledger tag or NEEDS SOURCE mark moved to another fact" : BROKEN_TAG_RE.test(next) ? "a ledger tag is malformed" : (dropsHeader ? null : namesIntact(u.text, next, u.item === null && TITLE_CASE_TYPES.has(u.type))) ?? quotationsIntact(u.text, next);
     if (whole) {
       rejected.push({ ...e, reason: whole });
+      continue;
+    }
+    // in a piece that opens on the reader, an edit writes no sentence about the sender before the sign-off, and line
+    // one never becomes one, nor does a follow-up's first line ("You pay $399 ..." made "My $399 ...") (docs/04 Section 9)
+    const firstLine = u.ref === piece.lineOneRef || !!piece.firstLineRefs?.includes(u.ref);
+    const ex = piece.exemptTerms;
+    if (readerFirst && u.type !== "signoff" && (senderLinesOf(next, ex).length > senderLinesOf(u.text, ex).length || (firstLine && opensOnSender(next, ex) && !opensOnSender(u.text, ex)))) {
+      rejected.push({ ...e, reason: "the edit says who the sender is or what he does, with no reader in the sentence; in this piece line one is about the reader and nothing before the sign-off introduces or describes the sender. Rewrite the line as his state now, a fact of his trade, a question he answers in a word, or what he gets" });
+      continue;
+    }
+    if (readerFirst && u.type === "signoff" && signoffExtras(next, ex).length > signoffExtras(u.text, ex).length) {
+      rejected.push({ ...e, reason: "the sign-off is the sender's first name alone, with his company only when the user's instructions ask for it; an edit never adds a last name, a title or a company to it" });
       continue;
     }
     if (promise?.size && promiseLost(out, u, next, promise)) {
@@ -746,7 +781,7 @@ export function ownerTellCount(draft: DraftOutput, spec: FormatSpec, exemptTerms
   // the opening rules read each lead in the lead section's place (openingFindings), never the leads laid end to end
   const r = analyzeDraft(sections, spec, { exemptTerms, openings: false });
   const units = editableUnits(draft, spec);
-  const openings = new Set(openingFindings(units, draft, spec, toolNames, productName).filter((f) => f.counted).map((f) => `${f.opening}\u0000${f.tell}`));
+  const openings = new Set(openingFindings(units, draft, spec, toolNames, productName, exemptTerms).filter((f) => f.counted).map((f) => `${f.opening}\u0000${f.tell}`));
   // the alternative openings repeat each other by design: repeats are counted per reading (repeatFindings)
   const own = r.flags.filter((f) => OWNER.has(f.tell) && f.tell !== "repeated_phrase" && f.tell !== "slogan_couplet").reduce((n, f) => n + f.count, 0) +
     coupletFindings(units, draft, spec).length + openings.size;
@@ -998,14 +1033,15 @@ export interface OpeningFinding {
  * (the chosen lead and every alternative, never two together), or the sections as they stand when there are no leads.
  * One opening per piece: an email of a sequence, an ad of a set, a webinar's page, reminders and presentation.
  */
-export function openingFindings(units: EditUnit[], draft: DraftOutput, spec: FormatSpec, toolNames: string[] = [], productName: string | null = null): OpeningFinding[] {
+export function openingFindings(units: EditUnit[], draft: DraftOutput, spec: FormatSpec, toolNames: string[] = [], productName: string | null = null, exemptTerms: string[] = []): OpeningFinding[] {
   const leadId = editsLeads(draft, spec);
   const leadIds = Array.from(new Set(units.filter((u) => u.owner === "lead").map((u) => u.ownerId)));
   const first = draft.chosen_lead_id && leadIds.includes(draft.chosen_lead_id) ? draft.chosen_lead_id : leadIds[0];
   // with leads, every reading puts one in the lead section's place: the section is never read empty
   const readings: (string | null)[] = leadId && leadIds.length ? [first, ...leadIds.filter((l) => l !== first)] : [null];
   const blocksOf = (us: EditUnit[]): Block[] => us.filter((u) => u.item === null).map((u) => ({ id: u.ref, type: u.type, text: u.text, items: null, meta: null }));
-  const fix = new Map(TELLS.map((t) => [t.name, t.fix]));
+  // a piece that opens on the reader reads its own fix: the speaker's own fact is no way into it (tells.ts fixFor)
+  const fix = new Map(TELLS.map((t) => [t.name, fixFor(t.name, spec, t.fix)]));
   const byRef = new Map(units.map((u) => [u.ref, u]));
   const out: OpeningFinding[] = [];
   const seen = new Set<string>();
@@ -1016,7 +1052,7 @@ export function openingFindings(units: EditUnit[], draft: DraftOutput, spec: For
       // leads with no text leave the lead section as it stands: it is still the opening, never the body after it
       blocks: s.section_id === leadId ? (lead ? blocksOf(units.filter((u) => u.owner === "lead" && u.ownerId === lead)) : s.blocks) : blocksOf(units.filter((u) => u.owner === "section" && u.ownerId === s.section_id)),
     }));
-    for (const h of openingTellsIn(sections, spec, { toolNames, productName })) {
+    for (const h of openingTellsIn(sections, spec, { toolNames, productName, exemptTerms })) {
       const key = `${h.blockId}\u0000${h.tell}\u0000${h.match}`;
       if (seen.has(key)) continue;
       seen.add(key);
