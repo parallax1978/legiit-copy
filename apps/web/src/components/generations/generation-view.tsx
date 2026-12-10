@@ -120,7 +120,7 @@ function RunningCard({ detail }: { detail: GenerationDetail }) {
     <div className="rounded-card border border-line bg-surface p-5 shadow-card">
       <div className="flex items-center gap-2 text-sm">
         <Loader2 className="h-4 w-4 animate-spin text-brand" />
-        <span className="font-medium text-ink">{generation.status === "queued" ? "Waiting for a worker" : step ? `${step} in progress` : "Working"}</span>
+        <span className="font-medium text-ink">{generation.status === "queued" ? "In line to start" : step ? `${step} in progress` : "Working"}</span>
       </div>
       {generation.progress_message && <p className="mt-1 text-sm text-ink-muted">{generation.progress_message}</p>}
       <p className="mt-1 text-xs text-ink-soft">This page updates on its own. You can leave and come back; the run continues.</p>

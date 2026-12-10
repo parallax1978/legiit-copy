@@ -26,7 +26,7 @@ export function InProgressList({ items }: { items: InProgressGeneration[] }) {
                   <p className="mt-0.5 truncate text-xs text-ink-muted">
                     {g.status === "needs_input"
                       ? (g.progressMessage ?? "Waiting on a decision from you")
-                      : (g.progressMessage ?? (g.currentStep ? stepLabel(g.currentStep) : "Waiting for a worker"))}
+                      : (g.progressMessage ?? (g.currentStep ? stepLabel(g.currentStep) : "In line to start"))}
                     <span className="text-ink-soft"> · {formatDistanceToNow(new Date(g.updatedAt), { addSuffix: true })}</span>
                   </p>
                 </div>

@@ -1,5 +1,6 @@
 import { startOfMonth } from "date-fns";
 import { createClient } from "@/lib/supabase/server";
+import { hasWritableOffer } from "@/lib/data/writable-offers";
 
 /** Human labels for the engine's format ids (see @engine/schemas/common.ts). Unknown ids are humanized. */
 export const FORMAT_LABELS: Record<string, string> = {
@@ -152,6 +153,9 @@ export async function getDashboardData(workspaceId: string): Promise<DashboardDa
 
   const inProgressRows = (inProgress.data ?? []) as unknown as GenRow[];
   const draftRows = (drafts.data ?? []) as unknown as DraftRow[];
+  // The first-run card (shown until a piece exists) says "Pick your offer" only when there is one to pick: an offer
+  // a failed first try left with nothing to write from is not one (lib/data/writable-offers.ts).
+  const hasOffer = (offers.count ?? 0) > 0 && ((anyGeneration.count ?? 0) > 0 || (await hasWritableOffer(supabase, workspaceId)));
 
   return {
     offers: offers.count ?? 0,
@@ -182,7 +186,7 @@ export async function getDashboardData(workspaceId: string): Promise<DashboardDa
       };
     }),
     checklist: {
-      hasOffer: (offers.count ?? 0) > 0,
+      hasOffer,
       hasReadyOffer: (readyOffers.count ?? 0) > 0,
       hasGeneration: (anyGeneration.count ?? 0) > 0,
     },

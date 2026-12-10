@@ -16,7 +16,8 @@ export async function switchWorkspace(workspaceId: string, next = "/app") {
 
 /**
  * Creates a workspace and makes it current. The creator becomes owner via the on_workspace_created trigger.
- * Form fields: `name`, optional `return_to` (where to send validation errors; defaults to onboarding).
+ * Form fields: `name`, optional `return_to` (where to send validation errors; defaults to onboarding), optional
+ * `next` (where to go once it is made; defaults to the dashboard).
  */
 export async function createWorkspace(formData: FormData) {
   const user = await requireUser();
@@ -30,7 +31,7 @@ export async function createWorkspace(formData: FormData) {
   const cookieStore = await cookies();
   cookieStore.set(WS_COOKIE, data.id, COOKIE_OPTS);
   revalidatePath("/app", "layout");
-  redirect("/app");
+  redirect(safeInternalPath(String(formData.get("next") ?? ""), "/app"));
 }
 
 /**

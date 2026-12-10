@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { offersWithNothingToWriteFrom } from "@/lib/data/writable-offers";
 import { GENERATION_STATUSES, type GenerationStatus } from "@/lib/constants";
 export { GENERATION_STATUSES };
 export type { GenerationStatus };
@@ -81,18 +82,26 @@ export interface OfferOption {
   hasApprovedOffer: boolean;
 }
 
-/** Offers in the workspace with what a new generation would reuse (active research, approved offer construction). */
+/**
+ * Offers in the workspace a piece can be written from, with what a new generation would reuse (active research,
+ * approved offer construction). An offer with nothing to write from yet (lib/data/writable-offers.ts: a first try
+ * whose page could not be read leaves one) is left out: picked, or picked for the user because it is his only one,
+ * it could only start a run that fails. It stays on the offers list, where its sources can be added.
+ */
 export async function listOfferOptions(workspaceId: string): Promise<OfferOption[]> {
   const supabase = await createClient();
   const [{ data: offers, error }, { data: research }, { data: variants }] = await Promise.all([
-    supabase.from("offers").select("id, name, status").eq("workspace_id", workspaceId).is("setup->video", null).neq("status", "archived").order("updated_at", { ascending: false }),
+    supabase.from("offers").select("id, name, status, setup").eq("workspace_id", workspaceId).is("setup->video", null).neq("status", "archived").order("updated_at", { ascending: false }),
     supabase.from("offer_research").select("offer_id").eq("workspace_id", workspaceId).eq("active", true),
     supabase.from("offer_variants").select("offer_id").eq("workspace_id", workspaceId).eq("status", "approved"),
   ]);
   if (error) throw new Error(error.message);
+  const rows = offers ?? [];
+  const empty = await offersWithNothingToWriteFrom(supabase, rows);
   const researched = new Set((research ?? []).map((r) => r.offer_id));
   const approved = new Set((variants ?? []).map((v) => v.offer_id));
-  return (offers ?? []).map((o) => ({ ...o, hasResearch: researched.has(o.id), hasApprovedOffer: approved.has(o.id) }));
+  // the answers help decide the list and stay on the server: a card needs the name and the two marks
+  return rows.filter((o) => !empty.has(o.id)).map((o) => ({ id: o.id, name: o.name, status: o.status, hasResearch: researched.has(o.id), hasApprovedOffer: approved.has(o.id) }));
 }
 
 export async function listVoiceProfiles(workspaceId: string): Promise<{ id: string; name: string; offer_id: string | null }[]> {

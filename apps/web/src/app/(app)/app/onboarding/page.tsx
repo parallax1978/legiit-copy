@@ -7,10 +7,11 @@ import { Label } from "@/components/ui/label";
 
 export const metadata = { title: "Create your workspace" };
 
+/** The one screen a new workspace writes from (New copy), in the order it asks. Nothing else is needed to start. */
 const STEPS = [
-  { icon: Package, title: "Save the offer", text: "Paste a URL or upload what you have. The brief is extracted and every fact gets a line in a claims ledger with its evidence and grade." },
-  { icon: ListChecks, title: "Approve the ledger", text: "You decide which facts the copy cites: every number, name, quote and price comes from here. Compliance questions are flagged with the rule and a rewrite for you to decide, never softened behind your back." },
-  { icon: PenLine, title: "Write and review", text: "The argument is chosen before any prose. Drafts get a cold read on a second model and a copy chief's gates before you see them." },
+  { icon: Package, title: "Say what you are selling", text: "Paste a link, describe it in a sentence or two, or both. It is saved as an offer, so next time it is one click." },
+  { icon: ListChecks, title: "Pick what you want written", text: "A sales page, an email, a cold email, an ad, a script. Everything else is optional." },
+  { icon: PenLine, title: "Press Write it", text: "The argument is chosen before any prose, and the draft is reviewed before you see it. Every number, name, quote and price in it comes from the facts read from your own material, which you can check." },
 ];
 
 export default async function OnboardingPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
@@ -46,9 +47,12 @@ export default async function OnboardingPage({ searchParams }: { searchParams: P
           <p className="mt-1 text-sm text-ink-muted">Use the client or brand the copy is for.</p>
           <form action={createWorkspace} className="mt-6 space-y-4">
             <input type="hidden" name="return_to" value="/app/onboarding" />
+            {/* a first workspace opens on the one screen that writes from it */}
+            <input type="hidden" name="next" value="/app/generations/new" />
             <div className="space-y-2">
               <Label htmlFor="name">Workspace name</Label>
-              <Input id="name" name="name" required maxLength={80} placeholder="Acme Marketing" autoFocus />
+              {/* the name sign-up gives a first workspace: nothing has to be typed to go on */}
+              <Input id="name" name="name" required maxLength={80} defaultValue="My workspace" placeholder="Acme Marketing" autoFocus />
             </div>
             {error && <p className="rounded-md bg-bad-soft px-3 py-2 text-sm text-bad">{error}</p>}
             <Button type="submit" className="w-full rounded-full shadow-glow">Create workspace</Button>

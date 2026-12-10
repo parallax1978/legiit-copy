@@ -19,7 +19,11 @@ export const FAMILY_LABELS: Record<FormatFamily, string> = {
   audio: "Audio",
 };
 
-/** Names and families for every format id, used when a spec has not landed yet ("spec coming"). */
+/**
+ * What a user reads about each kind of piece: its name, its family, and one plain sentence for its card.
+ * The sentence is always this one. A spec's own description is the writer's brief for the piece (the engine hands
+ * it to the writer as such), not something to pick from. The name and the family are the spec's once it has landed.
+ */
 const CATALOG: Record<FormatId, { name: string; family: FormatFamily; description: string }> = {
   sales_letter: { name: "Long-form sales letter", family: "page", description: "The full argument for a considered purchase." },
   landing_page_short: { name: "Short landing page", family: "page", description: "One screen, one promise, one action." },
@@ -81,12 +85,17 @@ export function formatCard(id: FormatId): FormatCard {
     id,
     name: spec?.name ?? fallback.name,
     family: spec?.family ?? fallback.family,
-    description: spec?.description ?? fallback.description,
+    description: fallback.description,
     length_band_words: spec?.length_band_words ?? null,
     multi_item: spec?.multi_item ?? null,
     spec,
     available: !!spec,
   };
+}
+
+/** How many parts a piece of several parts has, for its card: "3 to 6 variations", or "19 assets" when the count is fixed. */
+export function itemCountLabel(items: { min: number; max: number; item_name: string }): string {
+  return `${items.min === items.max ? items.max : `${items.min} to ${items.max}`} ${items.item_name}s`;
 }
 
 export function allFormatCards(): FormatCard[] {

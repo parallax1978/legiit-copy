@@ -1,5 +1,5 @@
 "use client";
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { ExternalLink, FileText, Link2, Loader2, PenLine, Plus, RotateCw, Trash2 } from "lucide-react";
@@ -10,7 +10,9 @@ import type { OfferSourceView } from "./normalize";
 import { linesToArray } from "./normalize";
 import { SourceStatusBadge } from "./badges";
 import { SectionCard } from "./fields";
-import { SourceInputs, emptySourceDraft, sourceDraftCount, uploadPendingFiles, type SourceDraft, type PendingFile } from "./source-inputs";
+import { SourceInputs, emptySourceDraft, sourceDraftCount, uploadPendingFiles, type SourceDraft, type PendingFile, type UploadedFile } from "./source-inputs";
+import { plainReadReason } from "@/lib/source-read";
+import { didNotGoThroughNothingKept, isNavigationSignal, isStaleAppError, staleAppMessageNothingKept } from "@/lib/navigation-signal";
 
 const KIND_ICON = { url: Link2, file: FileText, text: PenLine } as const;
 
@@ -25,10 +27,21 @@ export function SourcesPanel({ offerId, workspaceId, sources, editable }: { offe
       const r = await fn();
       setBusyId(null);
       if (!r.ok) toast.error(r.error ?? "Something went wrong.");
-      else {
-        toast.success(success);
-        router.refresh();
-      }
+      else toast.success(success);
+      // a source read again and failed again has a new reason to show, so the list is reloaded either way
+      router.refresh();
+    });
+  }
+
+  /** Reads the source again, here and now. The brief is rebuilt only when the read works. */
+  function retry(id: string) {
+    setBusyId(id);
+    start(async () => {
+      const r = await retrySource(id);
+      setBusyId(null);
+      if (!r.ok) toast.error(r.error);
+      else toast.success(r.data.rebuilding ? "The source was read. The brief is being rebuilt from all the sources." : "The source was read.");
+      router.refresh();
     });
   }
 
@@ -62,14 +75,18 @@ export function SourcesPanel({ offerId, workspaceId, sources, editable }: { offe
                     {" · "}added {new Date(s.created_at).toLocaleDateString()}
                     {s.extracted_chars > 0 && s.kind !== "text" ? ` · ${s.extracted_chars.toLocaleString()} characters read` : ""}
                   </p>
-                  {s.error && <p className="mt-1 text-xs text-bad">{s.error}</p>}
+                  {s.error && (
+                    <p className="mt-1 text-xs text-bad" title={s.error}>
+                      Could not be read: {plainReadReason(s.error, s.kind)}.
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 sm:shrink-0">
                   <SourceStatusBadge status={s.extraction_status} />
                   {editable && (
                     <>
                       {s.extraction_status === "failed" && (
-                        <Button size="icon-sm" variant="ghost" aria-label="Retry" disabled={busy} onClick={() => act(s.id, () => retrySource(s.id), "Retrying this source.")}>
+                        <Button size="icon-sm" variant="ghost" aria-label="Read it again" title="Read it again" disabled={busy} onClick={() => retry(s.id)}>
                           {busy ? <Loader2 className="size-4 animate-spin" /> : <RotateCw className="size-4" />}
                         </Button>
                       )}
@@ -101,6 +118,8 @@ export function AddSourcesDialog({ offerId, workspaceId, triggerLabel = "Add sou
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<SourceDraft>(emptySourceDraft());
   const [busy, setBusy] = useState(false);
+  /** documents already uploaded by an earlier press: when the sources could not be added, the next press sends them again without uploading twice */
+  const uploadedRef = useRef<Map<string, UploadedFile>>(new Map());
   const count = sourceDraftCount(draft);
 
   function patchFile(id: string, patch: Partial<PendingFile>) {
@@ -113,18 +132,32 @@ export function AddSourcesDialog({ offerId, workspaceId, triggerLabel = "Add sou
     setBusy(true);
     try {
       const urls = linesToArray(draft.urls);
-      const toUpload = draft.files.filter((f) => f.state === "ready" || f.state === "error");
-      const { uploaded, failed } = await uploadPendingFiles(workspaceId, offerId, toUpload, patchFile);
+      const toUpload = draft.files.filter((f) => !uploadedRef.current.has(f.id));
+      const { uploaded: sent, failed } = await uploadPendingFiles(workspaceId, offerId, toUpload, patchFile);
+      for (const u of sent) uploadedRef.current.set(u.id, { name: u.name, storage_path: u.storage_path, mime_type: u.mime_type });
       if (failed.length > 0) {
         toast.error(`${failed.length} file${failed.length > 1 ? "s" : ""} could not be uploaded.`);
         return;
       }
+      const uploaded = draft.files.map((f) => uploadedRef.current.get(f.id)).filter((u): u is UploadedFile => !!u);
       const r = await addOfferSources({ offerId, urls, text: draft.text, files: uploaded });
-      if (!r.ok) return toast.error(r.error);
-      toast.success(`${r.data.count} source${r.data.count > 1 ? "s" : ""} added. Extraction restarted.`);
+      // nothing could be read: the dialog stays open with everything in it, and the message says what to do
+      if (!r.ok) return toast.error(r.error, { duration: 12_000 });
+      toast.success(`${r.data.count} source${r.data.count === 1 ? "" : "s"} read.${r.data.building ? " The brief is being rebuilt from all the sources." : ""}`);
+      if (r.data.note) toast.info(r.data.note, { duration: 12_000 });
+      uploadedRef.current.clear();
       setDraft(emptySourceDraft());
       setOpen(false);
       router.refresh();
+    } catch (e) {
+      // A redirect (signed out in another tab) arrives here as a thrown error (lib/navigation-signal.ts). The router
+      // has already moved the page, and outside a transition there is no boundary to hand it to: it is no failure,
+      // so nothing is said.
+      if (isNavigationSignal(e)) return;
+      // This dialog keeps no copy of what it holds, and it stays open with everything in it. After an app update no
+      // press can get through, only a reload, and the reload empties it: so the message says to copy first.
+      const typed = !!draft.text.trim() || !!draft.urls.trim();
+      toast.error(isStaleAppError(e) ? staleAppMessageNothingKept(typed) : didNotGoThroughNothingKept(typed), { duration: 20_000 });
     } finally {
       setBusy(false);
     }

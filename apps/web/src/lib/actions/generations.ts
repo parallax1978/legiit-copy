@@ -6,6 +6,8 @@ import { createClient } from "@/lib/supabase/server";
 import { requireWorkspace, canEdit } from "@/lib/auth";
 import { FORMAT_IDS, MANNER_IDS } from "@/lib/formats";
 import { settingsToInput, type GenerationOptions, type DraftRow } from "@/lib/data/generations";
+import { offersWithNothingToWriteFrom } from "@/lib/data/writable-offers";
+import { NOTHING_TO_WRITE_FROM } from "@/lib/source-read";
 import { AWARENESS_IDS } from "@/lib/awareness";
 import type { Json } from "@/lib/supabase/database.types";
 import { initialSteps } from "@engine/pipeline.ts";
@@ -82,11 +84,16 @@ export async function createGeneration(raw: CreateGenerationInput): Promise<Acti
   const workspaceId = current.workspace.id;
 
   const [{ data: offer }, { data: research }, { data: variant }] = await Promise.all([
-    supabase.from("offers").select("id, status, setup").eq("id", input.offer_id).eq("workspace_id", workspaceId).maybeSingle(),
+    supabase.from("offers").select("id, status, setup, brief").eq("id", input.offer_id).eq("workspace_id", workspaceId).maybeSingle(),
     supabase.from("offer_research").select("id").eq("offer_id", input.offer_id).eq("active", true).maybeSingle(),
     supabase.from("offer_variants").select("id").eq("offer_id", input.offer_id).eq("status", "approved").order("approved_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
   if (!offer) return { ok: false, error: "That offer is not in this workspace." };
+  // An offer nothing was read into, with no brief and no answer saying what it sells, gives a run nothing to build
+  // from: it would start, find no brief and fail. It is refused here in plain words, before anything is queued. A
+  // video's topic has no brief by design and is left alone.
+  const isVideoTopic = !!offer.setup && typeof offer.setup === "object" && !Array.isArray(offer.setup) && !!(offer.setup as Record<string, unknown>).video;
+  if (!isVideoTopic && (await offersWithNothingToWriteFrom(supabase, [offer])).has(offer.id)) return { ok: false, error: NOTHING_TO_WRITE_FROM };
   await buildFactsFirst(supabase, offer);
 
   const options: GenerationOptions = {

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Plus, Package, Archive } from "lucide-react";
+import { Plus, Package, Archive, PenLine } from "lucide-react";
 import { requireWorkspace, canEdit } from "@/lib/auth";
 import { listOffers } from "@/lib/data/offers";
 import { PageHeader, EmptyState } from "@/components/app/page-header";
@@ -57,15 +57,22 @@ export default async function OffersPage({ searchParams }: { searchParams: Promi
           <EmptyState title="Nothing archived" description="Archived offers keep their brief, ledger and research, and can be restored any time." />
         ) : (
           <EmptyState
-            title="Add your first offer"
-            description="Paste the sales page URL, upload the documents you have, or describe it. Extraction builds the brief and the claims ledger; you review and approve before any copy is written."
+            title="No offers yet"
+            description="An offer is what you sell, saved once so every piece is written from the same facts. Writing your first piece saves one along the way: paste a link, describe it in a sentence or two, and pick what you want written."
             action={
               editable ? (
-                <Button asChild className="rounded-full shadow-glow">
-                  <Link href="/app/offers/new">
-                    <Plus className="size-4" /> Add your first offer
-                  </Link>
-                </Button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button asChild className="rounded-full shadow-glow">
+                    <Link href="/app/generations/new">
+                      <PenLine className="size-4" /> Write copy
+                    </Link>
+                  </Button>
+                  <Button asChild variant="outline" className="rounded-full">
+                    <Link href="/app/offers/new">
+                      <Plus className="size-4" /> Add an offer only
+                    </Link>
+                  </Button>
+                </div>
               ) : (
                 <p className="text-xs text-ink-muted">You have view-only access. Ask an owner or editor to add the first offer.</p>
               )

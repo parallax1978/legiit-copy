@@ -1,118 +1,118 @@
 "use client";
-import { useRef, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowRight, Loader2 } from "lucide-react";
+import { ArrowRight, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { createOffer, submitOfferSources } from "@/lib/actions/offers";
-import { linesToArray } from "./normalize";
-import { Field } from "./fields";
-import { SourceInputs, emptySourceDraft, sourceDraftCount, uploadPendingFiles, type SourceDraft, type PendingFile, type UploadedFile } from "./source-inputs";
-import { EMPTY_SETUP, SetupFields, type SetupValues } from "./setup-fields";
+import { submitOfferSources } from "@/lib/actions/offers";
+import { didNotGoThrough, isNavigationSignal, isStaleAppError, staleAppMessage } from "@/lib/navigation-signal";
+import { QuickOfferFields, useQuickOffer } from "./quick-offer-fields";
 
-export function NewOfferForm() {
-  const [name, setName] = useState("");
-  const [setup, setSetup] = useState<SetupValues>(EMPTY_SETUP);
-  const [draft, setDraft] = useState<SourceDraft>(emptySourceDraft());
-  const [phase, setPhase] = useState<"idle" | "creating" | "uploading" | "starting">("idle");
-  const [created, setCreated] = useState<{ offerId: string; workspaceId: string } | null>(null);
-  const uploadedRef = useRef<Map<string, UploadedFile>>(new Map());
+/** What the button says while Create offer works through its steps. */
+type Phase = "idle" | "saving" | "uploading" | "reading" | "opening";
+
+const NOTHING_TO_SELL = "Paste a link or say what you are selling.";
+
+/**
+ * A new offer from one box: a link, a sentence or two, or both. Who signs is prefilled, and everything else sits
+ * closed under "More details (optional)". Create offer saves it, has the sources read and goes to the offer's page,
+ * where the brief builds. The same fields make an offer on the New copy screen (quick-offer-fields.tsx), and what is
+ * typed on one screen is there on the other.
+ */
+export function NewOfferForm({ signerDefault = "", draftScope = null }: { signerDefault?: string; /** the account and workspace the kept copy belongs to */ draftScope?: string | null }) {
+  const router = useRouter();
+  const quick = useQuickOffer({ scope: draftScope, signerDefault });
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [problem, setProblem] = useState<string | null>(null);
+  /** the problem is an app update under the open page: only a reload gets past it */
+  const [reload, setReload] = useState(false);
   const [pending, startTransition] = useTransition();
   const busy = pending || phase !== "idle";
-  const count = sourceDraftCount(draft);
-  const invalidFiles = draft.files.filter((f) => f.state === "invalid");
+  const linkCount = quick.input.urls.length;
+  const label =
+    phase === "saving" ? "Saving your offer" : phase === "uploading" ? "Uploading documents" : phase === "reading" ? (linkCount > 1 ? "Reading the pages" : linkCount === 1 ? "Reading the page" : "Reading your words") : phase === "opening" ? "Opening your offer" : "Create offer";
 
-  function patchFile(id: string, patch: Partial<PendingFile>) {
-    setDraft((d) => ({ ...d, files: d.files.map((f) => (f.id === id ? { ...f, ...patch } : f)) }));
+  function fail(message: string, needsReload = false) {
+    setProblem(message);
+    setReload(needsReload);
+    setPhase("idle");
   }
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (count === 0 && !setup.product_sentence.trim()) {
-      toast.error("Say what the product is (the first question), or add a URL, a document or a description.");
+    setProblem(null);
+    setReload(false);
+    if (!quick.ready) {
+      setProblem(NOTHING_TO_SELL);
+      document.getElementById("quick-offer")?.focus();
       return;
     }
-    if (invalidFiles.length > 0) {
-      toast.error("Remove the files that cannot be uploaded first.");
+    if (quick.hasInvalidFiles) {
+      quick.setMoreOpen(true);
+      setProblem("Remove the documents that cannot be uploaded first.");
       return;
     }
-    const urls = linesToArray(draft.urls);
-    const bad = urls.filter((u) => !/^https?:\/\/\S+$/i.test(u));
-    if (bad.length > 0) {
-      toast.error(`Not a full URL: ${bad[0]}`);
-      return;
-    }
+    // The first step is named here, before the work starts: an update made inside the transition below, ahead of its
+    // first await, is held back until the whole of it has finished, and the button would say nothing meanwhile.
+    setPhase("saving");
     startTransition(async () => {
-      setPhase("creating");
-      let ids = created;
-      if (!ids) {
-        const r = await createOffer({ name, firstUrl: urls[0], firstFile: draft.files[0]?.file.name, description: draft.text, setup });
-        if (!r.ok) {
-          toast.error(r.error);
-          setPhase("idle");
-          return;
-        }
-        ids = r.data;
-        setCreated(ids);
-      }
-      // Files already uploaded on an earlier attempt are kept; only new or failed ones go up.
-      const toUpload = draft.files.filter((f) => f.state === "ready" || f.state === "error");
-      if (toUpload.length > 0) {
-        setPhase("uploading");
-        const res = await uploadPendingFiles(ids.workspaceId, ids.offerId, toUpload, patchFile);
-        for (const u of res.uploaded) uploadedRef.current.set(u.id, { name: u.name, storage_path: u.storage_path, mime_type: u.mime_type });
-        if (res.failed.length > 0) {
-          toast.error(`${res.failed.length} file${res.failed.length > 1 ? "s" : ""} could not be uploaded. Remove or retry, then continue.`);
-          setPhase("idle");
-          return;
-        }
-      }
-      const uploaded = draft.files.map((f) => uploadedRef.current.get(f.id)).filter((u): u is UploadedFile => !!u);
-      setPhase("starting");
-      const result = await submitOfferSources({ offerId: ids.offerId, urls, text: draft.text, files: uploaded });
-      // On success the action redirects and never returns.
-      if (result && !result.ok) {
-        toast.error(result.error);
-        setPhase("idle");
+      try {
+        // the offer, once (a retry fills in the one the first try made), then the documents, once each
+        const prepared = await quick.prepare(() => setPhase("uploading"));
+        if (!prepared.ok) return fail(prepared.error);
+        // the sources, once: read here, and the brief starts building
+        setPhase("reading");
+        const result = await submitOfferSources({ offerId: prepared.offerId, urls: prepared.urls, text: prepared.text, replaces: prepared.replaces, files: prepared.files, once: true });
+        // Only this answer says the offer is made. Anything else (an error, no answer at all) keeps what was typed.
+        if (!result || !result.ok) return fail(result ? result.error : didNotGoThrough("Create offer", quick.files.length > 0));
+        if (result.data.note) toast.info(result.data.note, { duration: 12_000 });
+        // what was typed has been handed on: the kept copy goes, and the page goes to the offer
+        quick.forgetDraft();
+        setPhase("opening");
+        router.push(`/app/offers/${prepared.offerId}`);
+      } catch (err) {
+        // A redirect (signed out, no workspace left) arrives here as a thrown error. It is thrown on untouched
+        // (lib/navigation-signal.ts), and the kept copy stays: it is there again when the user comes back.
+        if (isNavigationSignal(err)) throw err;
+        if (isStaleAppError(err)) fail(staleAppMessage(quick.files.length > 0), true);
+        else fail(didNotGoThrough("Create offer", quick.files.length > 0));
       }
     });
   }
 
-  const label = phase === "creating" ? "Creating offer…" : phase === "uploading" ? "Uploading documents…" : phase === "starting" ? "Starting extraction…" : `Create offer${count > 0 ? ` from ${count} source${count > 1 ? "s" : ""}` : ""}`;
-
   return (
-    <form onSubmit={submit} className="space-y-6">
+    <form onSubmit={submit} className="space-y-6" noValidate>
       <div className="rounded-card border border-line bg-surface p-5 shadow-card sm:p-6">
-        <Field label="Offer name" hint="Optional. We take it from the first source if you leave it blank." htmlFor="name" className="max-w-md">
-          <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Retainer Launchpad" disabled={busy} />
-        </Field>
+        <QuickOfferFields quick={quick} disabled={busy} withName invalid={problem === NOTHING_TO_SELL} autoFocus />
       </div>
-      <div className="rounded-card border border-line bg-surface p-5 shadow-card sm:p-6">
-        <h2 className="text-base font-semibold text-ink">Before we write</h2>
-        <p className="mb-5 mt-0.5 text-sm text-ink-muted">What a copywriter asks on day one and only you can answer. Everything here is treated as fact; blanks become questions later.</p>
-        <SetupFields value={setup} onChange={setSetup} disabled={busy} />
-      </div>
-      <div className="rounded-card border border-line bg-surface p-5 shadow-card sm:p-6">
-        <h2 className="text-base font-semibold text-ink">Sources</h2>
-        <p className="mb-5 mt-0.5 text-sm text-ink-muted">Optional. Use any mix, or none: your answers above are enough to start. Everything is read into one brief, a claims ledger and a list of open questions. Nothing you give is used anywhere outside this workspace.</p>
-        <SourceInputs draft={draft} onChange={setDraft} disabled={busy} />
-      </div>
-      <div className="flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="text-xs text-ink-muted">
-          {created && phase === "idle" ? (
-            <>
-              The offer was created but has no sources yet.{" "}
-              <Link className="underline" href={`/app/offers/${created.offerId}`}>
-                Open it anyway
-              </Link>
-              .
-            </>
-          ) : (
-            <>Extraction takes a minute or two. You can watch it on the offer page.</>
+      {problem && (
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-bad-soft bg-bad-soft/40 px-3 py-2 text-sm text-bad">
+          <p role="alert" className="min-w-0 flex-1">
+            {problem}
+          </p>
+          {reload && (
+            <Button type="button" size="sm" variant="outline" className="shrink-0 rounded-full" onClick={() => window.location.reload()}>
+              <RefreshCw className="size-3.5" /> Reload
+            </Button>
           )}
         </div>
-        <Button type="submit" disabled={busy} className="rounded-full shadow-glow">
+      )}
+      <div className="flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-xs text-ink-muted">
+          {phase === "reading" && linkCount > 0 ? (
+            <>{linkCount > 1 ? "Reading the pages can take a minute or two." : "Reading the page can take up to a minute."} Stay on this screen.</>
+          ) : (
+            <>
+              Next is the offer&apos;s page, where its brief and facts are built from what was read. Want the copy straight away?{" "}
+              <Link className="underline hover:text-ink" href="/app/generations/new">
+                Start from New copy
+              </Link>
+              : what you typed here is there too, and it saves the offer along the way.{quick.files.length > 0 ? " Documents need picking again there." : ""}
+            </>
+          )}
+        </p>
+        <Button type="submit" disabled={busy} className="shrink-0 rounded-full shadow-glow">
           {busy ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
           {label}
         </Button>

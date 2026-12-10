@@ -95,7 +95,12 @@ export const ACCEPTED_FILE_TYPES: Record<string, string> = {
   txt: "text/plain",
   md: "text/markdown",
 };
-export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+/**
+ * The largest document the reader takes (MAX_BYTES in the ingest-source function). The picker refuses a larger one
+ * as it is chosen: it would upload and then fail to be read. Raise both together.
+ */
+export const MAX_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_FILE_LABEL = `${MAX_FILE_BYTES / 1024 / 1024} MB`;
 export const STORAGE_BUCKET = "offer-sources";
 
 export function titleCase(s: string) {

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
-import { ACCEPTED_FILE_TYPES, MAX_FILE_BYTES, STORAGE_BUCKET } from "./constants";
+import { ACCEPTED_FILE_TYPES, MAX_FILE_BYTES, MAX_FILE_LABEL, STORAGE_BUCKET } from "./constants";
 import { Field } from "./fields";
 
 export interface PendingFile {
@@ -28,7 +28,7 @@ export function mimeFor(file: File) {
 }
 export function validateFile(file: File): string | null {
   if (!ACCEPTED_FILE_TYPES[extOf(file.name)]) return "Only PDF, DOCX, TXT and MD files.";
-  if (file.size > MAX_FILE_BYTES) return "Over 25 MB.";
+  if (file.size > MAX_FILE_BYTES) return `Over ${MAX_FILE_LABEL}.`;
   return null;
 }
 export function formatBytes(n: number) {
@@ -74,19 +74,62 @@ export function sourceDraftCount(d: SourceDraft) {
   return d.urls.split(/\r?\n/).filter((l) => l.trim()).length + d.files.length + (d.text.trim() ? 1 : 0);
 }
 
-export function SourceInputs({ draft, onChange, disabled, compact }: { draft: SourceDraft; onChange: (d: SourceDraft) => void; disabled?: boolean; compact?: boolean }) {
+/** The picked files as the list keeps them: checked for type and size as they come in, so a file that cannot be read never waits to be uploaded. */
+function pendingFrom(list: FileList | File[]): PendingFile[] {
+  return Array.from(list).map((file) => {
+    const err = validateFile(file);
+    return { file, id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 8)}`, state: err ? "invalid" : "ready", error: err ?? undefined };
+  });
+}
+
+/** The documents drop zone and the list under it. Shared by the sources form and the one-box screens' "More details". */
+export function DocumentsPicker({ files, onChange, disabled }: { files: PendingFile[]; onChange: (files: PendingFile[]) => void; disabled?: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const add = (list: FileList | null) => {
+    if (list && list.length > 0) onChange([...files, ...pendingFrom(list)]);
+  };
+  return (
+    <>
+      <div
+        className={cn("flex min-h-24 flex-col items-center justify-center rounded-md border border-dashed border-line-strong bg-surface-alt px-3 py-4 text-center text-sm text-ink-muted transition-colors", !disabled && "hover:border-brand hover:bg-brand-faint/40")}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (!disabled) add(e.dataTransfer.files);
+        }}
+      >
+        <input ref={inputRef} type="file" multiple accept=".pdf,.docx,.txt,.md" className="hidden" disabled={disabled} onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
+        <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => inputRef.current?.click()}>
+          Choose files
+        </Button>
+        <span className="mt-1.5 text-xs">or drop them here</span>
+      </div>
+      {files.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {files.map((pf) => (
+            <li key={pf.id} className="flex items-center gap-2 rounded-md border border-line bg-surface px-2 py-1.5 text-xs">
+              <FileText className="size-3.5 shrink-0 text-ink-soft" />
+              <span className="min-w-0 flex-1 truncate text-ink" title={pf.file.name}>
+                {pf.file.name}
+              </span>
+              <span className="shrink-0 text-ink-soft">{formatBytes(pf.file.size)}</span>
+              {pf.state === "uploading" && <span className="shrink-0 text-brand">uploading…</span>}
+              {pf.state === "done" && <span className="shrink-0 text-good">uploaded</span>}
+              {(pf.state === "error" || pf.state === "invalid") && <span className="shrink-0 text-bad">{pf.error}</span>}
+              {!disabled && (
+                <button type="button" aria-label="Remove file" className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-surface-sunken hover:text-ink" onClick={() => onChange(files.filter((f) => f.id !== pf.id))}>
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
 
-  function addFiles(list: FileList | null) {
-    if (!list) return;
-    const next = [...draft.files];
-    for (const file of Array.from(list)) {
-      const err = validateFile(file);
-      next.push({ file, id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 8)}`, state: err ? "invalid" : "ready", error: err ?? undefined });
-    }
-    onChange({ ...draft, files: next });
-  }
-
+export function SourceInputs({ draft, onChange, disabled, compact }: { draft: SourceDraft; onChange: (d: SourceDraft) => void; disabled?: boolean; compact?: boolean }) {
   return (
     <div className={cn("grid gap-5", !compact && "lg:grid-cols-3")}>
       <Field
@@ -107,43 +150,9 @@ export function SourceInputs({ draft, onChange, disabled, compact }: { draft: So
             <Upload className="size-4 text-brand" /> Documents
           </span>
         }
-        hint="PDF, DOCX, TXT or MD. Up to 25 MB each."
+        hint={`PDF, DOCX, TXT or MD. Up to ${MAX_FILE_LABEL} each.`}
       >
-        <div
-          className={cn("flex min-h-24 flex-col items-center justify-center rounded-md border border-dashed border-line-strong bg-surface-alt px-3 py-4 text-center text-sm text-ink-muted transition-colors", !disabled && "hover:border-brand hover:bg-brand-faint/40")}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault();
-            if (!disabled) addFiles(e.dataTransfer.files);
-          }}
-        >
-          <input ref={inputRef} type="file" multiple accept=".pdf,.docx,.txt,.md" className="hidden" disabled={disabled} onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
-          <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => inputRef.current?.click()}>
-            Choose files
-          </Button>
-          <span className="mt-1.5 text-xs">or drop them here</span>
-        </div>
-        {draft.files.length > 0 && (
-          <ul className="mt-2 space-y-1">
-            {draft.files.map((pf) => (
-              <li key={pf.id} className="flex items-center gap-2 rounded-md border border-line bg-surface px-2 py-1.5 text-xs">
-                <FileText className="size-3.5 shrink-0 text-ink-soft" />
-                <span className="min-w-0 flex-1 truncate text-ink" title={pf.file.name}>
-                  {pf.file.name}
-                </span>
-                <span className="shrink-0 text-ink-soft">{formatBytes(pf.file.size)}</span>
-                {pf.state === "uploading" && <span className="shrink-0 text-brand">uploading…</span>}
-                {pf.state === "done" && <span className="shrink-0 text-good">uploaded</span>}
-                {(pf.state === "error" || pf.state === "invalid") && <span className="shrink-0 text-bad">{pf.error}</span>}
-                {!disabled && (
-                  <button type="button" aria-label="Remove file" className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-surface-sunken hover:text-ink" onClick={() => onChange({ ...draft, files: draft.files.filter((f) => f.id !== pf.id) })}>
-                    <X className="size-3.5" />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
+        <DocumentsPicker files={draft.files} onChange={(files) => onChange({ ...draft, files })} disabled={disabled} />
       </Field>
 
       <Field

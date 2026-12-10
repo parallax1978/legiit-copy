@@ -58,14 +58,14 @@ export default async function GenerationsPage({ searchParams }: { searchParams: 
           <EmptyState title="Nothing matches these filters" description="Clear a filter or two to see the rest of your copy." />
         ) : offers.length === 0 ? (
           <EmptyState
-            title="Start with an offer"
-            description="Copy is written from a saved offer: its claims ledger, research and offer construction. Add an offer first."
-            action={<Button asChild variant="outline"><Link href="/app/offers">Go to offers</Link></Button>}
+            title="Write your first piece"
+            description="Say what you are selling, pick what you want written, press Write it. A link, a sentence or two, or both is enough, and it is saved as an offer along the way. Everything else is optional."
+            action={editor ? <Button asChild className="rounded-full shadow-glow"><Link href="/app/generations/new"><Plus className="h-4 w-4" /> Write the first piece</Link></Button> : <p className="text-xs text-ink-muted">You have view-only access. Ask an owner or editor to write the first piece.</p>}
           />
         ) : (
           <EmptyState
             title="No copy yet"
-            description="Pick an offer and a format. The engine chooses the argument first, drafts within the claims ledger and reviews persuasion and facts separately."
+            description="Pick an offer and what you want written, then press Write it. The argument is chosen first, the draft stays within the offer's facts, and persuasion and facts are reviewed separately."
             action={editor ? <Button asChild className="rounded-full shadow-glow"><Link href="/app/generations/new"><Plus className="h-4 w-4" /> Write the first piece</Link></Button> : null}
           />
         )

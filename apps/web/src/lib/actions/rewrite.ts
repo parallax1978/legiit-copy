@@ -13,6 +13,7 @@ import { AWARENESS_IDS } from "@/lib/awareness";
 import { guessPageFormat, MIN_PAGE_WORDS, pageExcerpt, pageWords } from "@/lib/page-format";
 import { createOffer, addOfferSources, markRewrite } from "./offers";
 import { renderPage } from "@/lib/render-page";
+import { readSources, startBriefBuild } from "@/lib/offer-build";
 import { createGeneration } from "./generations";
 import type { FormatId } from "@engine/schemas/common.ts";
 
@@ -62,8 +63,9 @@ export async function startRewrite(raw: { url?: string; text?: string }): Promis
     if (read.ok) return { ok: true, data: { offerId } };
     console.warn(`browser read of ${url} fell back to the fetch: ${read.error}`);
   }
-  // the pasted copy is the source when it is given; a page the browser could not open goes to the plain fetch
-  const added = await addOfferSources({ offerId, urls: pasted ? [] : [url], files: [], text: pasted ? text : "", browser: false });
+  // the pasted copy is the source when it is given; a page the browser could not open goes to the plain fetch. A page
+  // the fetch cannot read either stays on the offer, unread: the form opens it in a browser next and needs its row
+  const added = await addOfferSources({ offerId, urls: pasted ? [] : [url], files: [], text: pasted ? text : "", browser: false, keepUnread: true });
   if (!added.ok) return added;
   return { ok: true, data: { offerId } };
 }
@@ -83,12 +85,17 @@ async function readPageIntoOffer(offerId: string, url: string): Promise<Done> {
   const { data: inserted, error } = await supabase
     .from("offer_sources")
     .insert({ offer_id: offerId, workspace_id: workspace.id, kind: "text", url, title: page.title || hostOf(url), extracted_text: page.text })
-    .select("id")
+    .select("id, kind")
     .single();
   if (error) return fail(error.message);
-  await supabase.from("offers").update({ status: "extracting" }).eq("id", offerId);
-  const { error: fnError } = await supabase.functions.invoke("ingest-source", { body: { source_id: inserted.id, run_extraction: true } });
-  if (fnError) return fail(`the page was read but the brief could not be started: ${fnError.message}`);
+  // stored first, built after: the offer is only marked as building once the build has been asked for
+  const stored = (await readSources(supabase, [inserted])).get(inserted.id);
+  if (!stored?.done) {
+    await supabase.from("offer_sources").delete().eq("id", inserted.id);
+    return fail(`the page was read but could not be stored: ${stored?.error ?? "no reason given"}`);
+  }
+  const notStarted = await startBriefBuild(supabase, { id: offerId, status: "draft" });
+  if (notStarted) return fail(`the page was read but the brief could not be started: ${notStarted}`);
   return { ok: true };
 }
 
@@ -217,7 +224,7 @@ export async function finishRewrite(raw: z.input<typeof FinishInput>): Promise<D
 /**
  * Step 1b: the fetch saw only the page's shell (an app that draws itself in the browser), so the page is opened in a
  * headless browser and the text of every frame is read. The copy becomes a text source carrying the page's address
- * and title; ingest-source marks it read and rebuilds the brief from it.
+ * and title; the reader stores it, and the brief is rebuilt from it.
  */
 export async function readRenderedPage(offerId: string): Promise<ActionResult<{ words: number; title: string }>> {
   const { workspace, role } = await requireWorkspace();
@@ -243,11 +250,15 @@ export async function readRenderedPage(offerId: string): Promise<ActionResult<{ 
   const { data: inserted, error } = await supabase
     .from("offer_sources")
     .insert({ offer_id: offerId, workspace_id: workspace.id, kind: "text", url: first.url, title: page.title || hostOf(first.url), extracted_text: page.text })
-    .select("id")
+    .select("id, kind")
     .single();
   if (error) return fail(error.message);
-  await supabase.from("offers").update({ status: "extracting" }).eq("id", offerId);
-  const { error: fnError } = await supabase.functions.invoke("ingest-source", { body: { source_id: inserted.id, run_extraction: true } });
-  if (fnError) return fail(`The page was read but the brief could not be started: ${fnError.message}`);
+  const stored = (await readSources(supabase, [inserted])).get(inserted.id);
+  if (!stored?.done) {
+    await supabase.from("offer_sources").delete().eq("id", inserted.id);
+    return fail("The page was read but could not be stored. Try again, or paste its copy instead.");
+  }
+  const notStarted = await startBriefBuild(supabase, offer);
+  if (notStarted) return fail("The page was read but the brief could not be started. Try again in a minute.");
   return { ok: true, data: { words, title: page.title } };
 }
