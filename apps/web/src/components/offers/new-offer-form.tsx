@@ -29,8 +29,8 @@ export function NewOfferForm() {
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (count === 0) {
-      toast.error("Add at least one source: a URL, a document or a description.");
+    if (count === 0 && !setup.product_sentence.trim()) {
+      toast.error("Say what the product is (the first question), or add a URL, a document or a description.");
       return;
     }
     if (invalidFiles.length > 0) {
@@ -95,7 +95,7 @@ export function NewOfferForm() {
       </div>
       <div className="rounded-card border border-line bg-surface p-5 shadow-card sm:p-6">
         <h2 className="text-base font-semibold text-ink">Sources</h2>
-        <p className="mb-5 mt-0.5 text-sm text-ink-muted">Use any mix. Everything is read into one brief, a claims ledger and a list of open questions. Nothing you give is used anywhere outside this workspace.</p>
+        <p className="mb-5 mt-0.5 text-sm text-ink-muted">Optional. Use any mix, or none: your answers above are enough to start. Everything is read into one brief, a claims ledger and a list of open questions. Nothing you give is used anywhere outside this workspace.</p>
         <SourceInputs draft={draft} onChange={setDraft} disabled={busy} />
       </div>
       <div className="flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">

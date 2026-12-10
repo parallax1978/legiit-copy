@@ -1,6 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { setupSourceText } from "@/lib/setup-source";
 import { z } from "zod";
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
@@ -184,6 +185,7 @@ export async function createOffer(input: { name?: string; firstUrl?: string; fir
   if (!name && input.firstUrl) name = hostOf(input.firstUrl);
   if (!name && input.firstFile) name = input.firstFile.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ");
   if (!name && input.description) name = input.description.trim().split(/\s+/).slice(0, 6).join(" ");
+  if (!name && input.setup?.product_sentence) name = input.setup.product_sentence.trim().split(/\s+/).slice(0, 6).join(" ");
   if (!name) name = "Untitled offer";
   const { data, error } = await supabase
     .from("offers")
@@ -195,7 +197,7 @@ export async function createOffer(input: { name?: string; firstUrl?: string; fir
   return done({ offerId: data.id, workspaceId });
 }
 
-async function insertAndIngest(ctx: Ctx, input: z.output<typeof SourcesInput>): Promise<ActionResult<{ count: number }>> {
+async function insertAndIngest(ctx: Ctx, input: z.output<typeof SourcesInput>, opts: { setupStandsIn?: boolean } = {}): Promise<ActionResult<{ count: number }>> {
   const { supabase, workspaceId } = ctx;
   const offer = await loadOffer(ctx, input.offerId);
   if (!offer) return fail("Offer not found.");
@@ -207,7 +209,9 @@ async function insertAndIngest(ctx: Ctx, input: z.output<typeof SourcesInput>): 
     ...input.files.map((f) => ({ offer_id: offer.id, workspace_id: workspaceId, kind: "file", storage_path: f.storage_path, title: f.name, mime_type: f.mime_type })),
     ...(input.text ? [{ offer_id: offer.id, workspace_id: workspaceId, kind: "text", title: "Typed description", extracted_text: input.text }] : []),
   ];
-  if (rows.length === 0) return fail("Add at least one source: a URL, a file or a description.");
+  const fromSetup = rows.length === 0 && opts.setupStandsIn ? setupSourceText(offer.setup) : null;
+  if (fromSetup) rows.push({ offer_id: offer.id, workspace_id: workspaceId, kind: "text", title: "Your setup answers", extracted_text: fromSetup });
+  if (rows.length === 0) return fail(opts.setupStandsIn ? "Say what the product is (the first question), or add a URL, a document or a description." : "Add at least one source: a URL, a file or a description.");
   const { data: inserted, error } = await supabase.from("offer_sources").insert(rows).select("id");
   if (error) return fail(error.message);
   if (input.extract) await supabase.from("offers").update({ status: "extracting" }).eq("id", offer.id);
@@ -230,7 +234,7 @@ export async function submitOfferSources(raw: SourcesInput): Promise<ActionResul
   if (!parsed.success) return fail("Check the URLs: each line must be a full address starting with http:// or https://.");
   let result: ActionResult<{ count: number }>;
   try {
-    result = await insertAndIngest(g.ctx, parsed.data);
+    result = await insertAndIngest(g.ctx, parsed.data, { setupStandsIn: true });
   } catch (e) {
     return fail(msg(e));
   }
