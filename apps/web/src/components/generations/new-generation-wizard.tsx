@@ -2,7 +2,7 @@
 import { useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { ArrowLeft, ArrowRight, Check, Loader2, Lock, Sparkles } from "lucide-react";
+import { ArrowLeft, Check, Loader2, Lock, SlidersHorizontal, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { formatCardsByFamily, SEQUENCE_TYPES, LENGTH_OPTIONS, MANNER_OPTIONS, defaultMannerName, isFormatId, isMannerId, type FormatCard, type FormatId } from "@/lib/formats";
+import { formatCardsByFamily, SEQUENCE_TYPES, LENGTH_OPTIONS, MANNER_OPTIONS, defaultMannerName, isFormatId, isMannerId, skipsOfferByDefault, type FormatCard, type FormatId } from "@/lib/formats";
 import { AWARENESS_OPTIONS, awarenessFromPurpose, isAwareness } from "@/lib/awareness";
 import { type OfferOption, type GenerationInputValues } from "@/lib/data/generations";
 import type { CreateGenerationInput } from "@/lib/actions/generations";
@@ -25,7 +25,8 @@ interface Props {
   initial?: GenerationInputValues | null;
 }
 
-const STEPS = ["Offer and format", "Purpose and options", "Confirm"];
+/** Picking the offer and the format is enough to write; every option has a default and sits behind the second step. */
+const STEPS = ["Offer and format", "Options (optional)"];
 
 export function NewGenerationWizard({ offers, voiceProfiles, initialOfferId, initialFormat, initial = null }: Props) {
   const [step, setStep] = useState(initial && initialOfferId && initialFormat ? 1 : 0);
@@ -43,7 +44,8 @@ export function NewGenerationWizard({ offers, voiceProfiles, initialOfferId, ini
   const [voiceProfileId, setVoiceProfileId] = useState<string>(initial?.voice_profile_id ?? "none");
   const [controlText, setControlText] = useState(initial?.control_text ?? "");
   const [manner, setManner] = useState<string>(initial?.manner && isMannerId(initial.manner) ? initial.manner : "engine");
-  const [skipOffer, setSkipOffer] = useState(!!initial?.skip_offer);
+  // offer construction follows the format's default (cold email and the like use the offer as written) until the user ticks the box
+  const [skipChoice, setSkipChoice] = useState<boolean | null>(initial ? !!initial.skip_offer : null);
   const [pending, start] = useTransition();
 
   const groups = useMemo(() => formatCardsByFamily(), []);
@@ -51,9 +53,8 @@ export function NewGenerationWizard({ offers, voiceProfiles, initialOfferId, ini
   const card: FormatCard | null = useMemo(() => (format ? groups.flatMap((g) => g.formats).find((f) => f.id === format) ?? null : null), [format, groups]);
   const voices = voiceProfiles.filter((v) => !v.offer_id || v.offer_id === offerId);
 
-  const canNext = step === 0 ? !!offerId && !!card?.available : true;
-  const includesResearch = !!offer && !offer.hasResearch;
-  const includesOffer = !!offer && !offer.hasApprovedOffer && !skipOffer;
+  const skipOffer = skipChoice ?? skipsOfferByDefault(format);
+  const canNext = !!offerId && !!card?.available;
 
   const submit = () => {
     if (!offerId || !format) return;
@@ -160,12 +161,22 @@ export function NewGenerationWizard({ offers, voiceProfiles, initialOfferId, ini
               </div>
             ))}
           </section>
+          {card && offer && (
+          <label className={cn("flex items-start gap-3 rounded-lg border border-line bg-surface p-3", offer?.hasApprovedOffer && "opacity-60")}>
+            <Checkbox checked={skipOffer || !!offer?.hasApprovedOffer} disabled={!!offer?.hasApprovedOffer} onCheckedChange={(v) => setSkipChoice(v === true)} className="mt-0.5" />
+            <span className="text-sm">
+              <span className="font-medium text-ink">Skip offer construction, use the offer as written</span>
+              <span className="block text-xs text-ink-muted">{offer?.hasApprovedOffer ? "This offer already has an approved construction; it will be used." : skipOffer ? "The copy states the offer as your brief has it and goes straight to the draft." : "Untick to skip. Otherwise the engine proposes a guarantee, deadline and premiums and pauses for your approval before drafting."}</span>
+            </span>
+          </label>
+          )}
         </div>
       )}
 
       {step === 1 && card && (
         <div className="grid gap-5 lg:grid-cols-[2fr_1fr]">
           <section className="space-y-5 rounded-card border border-line bg-surface p-5 shadow-card">
+            <p className="text-sm text-ink-muted">All optional. Anything left blank comes from the offer&apos;s brief and research.</p>
             <div className="space-y-2">
               <Label htmlFor="purpose">Purpose</Label>
               <Textarea id="purpose" value={purpose} onChange={(e) => setPurpose(e.target.value)} rows={3} placeholder="What this piece has to do, for whom, where it runs. Example: launch email to the warm list, three days before cart close." />
@@ -262,13 +273,6 @@ export function NewGenerationWizard({ offers, voiceProfiles, initialOfferId, ini
               <Textarea id="control" value={controlText} onChange={(e) => setControlText(e.target.value)} rows={5} placeholder="Paste the email or page you use today for this job." className="font-mono text-xs" />
               <p className="text-xs text-ink-muted">If you paste it, the copy chief says whether the new piece is likely to beat it. Leave it empty and you get the verdict on the piece alone.</p>
             </div>
-            <label className={cn("flex items-start gap-3 rounded-lg border border-line p-3", offer?.hasApprovedOffer && "opacity-60")}>
-              <Checkbox checked={skipOffer || !!offer?.hasApprovedOffer} disabled={!!offer?.hasApprovedOffer} onCheckedChange={(v) => setSkipOffer(v === true)} className="mt-0.5" />
-              <span className="text-sm">
-                <span className="font-medium text-ink">Skip offer construction, use the offer as written</span>
-                <span className="block text-xs text-ink-muted">{offer?.hasApprovedOffer ? "This offer already has an approved construction; it will be used." : "Otherwise the engine proposes an offer construction (guarantee, deadline, premiums) and pauses for your approval before drafting."}</span>
-              </span>
-            </label>
           </section>
           <aside className="space-y-3 text-sm">
             <div className="rounded-card border border-line bg-surface p-4 shadow-card">
@@ -290,63 +294,24 @@ export function NewGenerationWizard({ offers, voiceProfiles, initialOfferId, ini
         </div>
       )}
 
-      {step === 2 && card && offer && (
-        <div className="grid gap-5">
-          <section className="rounded-card border border-line bg-surface p-5 shadow-card">
-            <h2 className="text-base font-semibold text-ink">Ready to write</h2>
-            <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
-              <Row label="Offer" value={offer.name} />
-              <Row label="Format" value={card.name} />
-              <Row label="Purpose" value={purpose || "Not given"} />
-              {format === "email_sequence" && <Row label="Sequence" value={SEQUENCE_TYPES.find((s) => s.id === sequenceType)?.label ?? sequenceType} />}
-              <Row label="Call to action" value={cta || "Engine decides from the offer"} />
-              <Row label="Deadline" value={deadline || "None"} />
-              <Row label="Length" value={LENGTH_OPTIONS.find((l) => l.id === length)?.label ?? length} />
-              <Row label="Voice" value={voiceProfileId === "none" ? "Default" : voices.find((v) => v.id === voiceProfileId)?.name ?? "Selected profile"} />
-              <Row label="Written like" value={manner === "engine" ? `${defaultMannerName(card.id)} (engine's pick)` : MANNER_OPTIONS.find((m) => m.id === manner)?.label ?? manner} />
-              <Row label="Your current copy" value={controlText ? `${controlText.trim().split(/\s+/).length} words pasted` : "None"} />
-              <Row label="Offer construction" value={offer.hasApprovedOffer ? "Approved construction reused" : skipOffer ? "Skipped, offer used as written" : "Proposed, then paused for approval"} />
-            </dl>
-            <div className="mt-5 rounded-lg bg-surface-alt p-4 text-sm">
-              <div className="font-medium text-ink">What happens next</div>
-              <ol className="mt-2 list-decimal space-y-1 pl-5 text-ink-muted">
-                {includesResearch && <li>Research the market, competitors and proof. This runs once per offer and is reused by every later piece.</li>}
-                {includesOffer && <li>Propose the offer construction and pause for your approval on the offer page.</li>}
-                <li>Pick the argument: twenty candidates, gates, rubric, one winner.</li>
-                <li>Draft inside the claims ledger, cold read on a second model, editorial and factual reviews, revise.</li>
-                <li>Finish with the copy chief&apos;s verdict and a short list of what to check before you use it.</li>
-              </ol>
-            </div>
-          </section>
-        </div>
-      )}
-
       <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
         <Button variant="ghost" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0 || pending}>
           <ArrowLeft className="h-4 w-4" /> Back
         </Button>
-        {step < 2 ? (
-          <Button onClick={() => setStep((s) => s + 1)} disabled={!canNext} className="rounded-full">
-            Continue <ArrowRight className="h-4 w-4" />
-          </Button>
-        ) : (
-          <Button onClick={submit} disabled={pending || !offerId || !format} className="rounded-full shadow-glow">
+        <div className="flex items-center gap-2">
+          {step === 0 && (
+            <Button variant="outline" onClick={() => setStep(1)} disabled={!canNext || pending} className="rounded-full">
+              <SlidersHorizontal className="h-4 w-4" /> Options
+            </Button>
+          )}
+          <Button onClick={submit} disabled={pending || !canNext} className="rounded-full shadow-glow">
             {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Write it
           </Button>
-        )}
+        </div>
       </div>
       {!canNext && step === 0 && offerId && card && !card.available && (
         <p className="flex items-center gap-1.5 text-xs text-ink-muted"><Lock className="h-3 w-3" /> That format&apos;s spec has not landed yet. Pick another.</p>
       )}
-    </div>
-  );
-}
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt className="text-xs font-medium uppercase tracking-wide text-ink-muted">{label}</dt>
-      <dd className="mt-0.5 text-ink">{value}</dd>
     </div>
   );
 }

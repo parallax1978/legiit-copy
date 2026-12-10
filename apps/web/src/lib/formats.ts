@@ -48,6 +48,15 @@ const CATALOG: Record<FormatId, { name: string; family: FormatFamily; descriptio
   youtube_short: { name: "YouTube Short script", family: "video", description: "An organic Short under a minute. No offer needed." },
 };
 
+/**
+ * Formats whose job is a reply, a click or an opt-in rather than a purchase: they use the offer as written, and
+ * offer construction (guarantee, deadline, premiums, then a pause for approval) runs only when the user asks.
+ */
+const OFFER_AS_WRITTEN: FormatId[] = ["cold_email", "organic_social", "tiktok_reels", "sms", "optin", "thank_you"];
+export function skipsOfferByDefault(id: FormatId | null): boolean {
+  return !!id && OFFER_AS_WRITTEN.includes(id);
+}
+
 /** Organic videos are written from a topic, not an offer: they have their own page (/app/video) and stay out of the offer wizard. */
 export const VIDEO_FORMATS: FormatId[] = ["youtube_video", "youtube_short"];
 export function isVideoFormat(id: string): boolean {

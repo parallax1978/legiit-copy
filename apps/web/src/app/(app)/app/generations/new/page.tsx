@@ -20,7 +20,7 @@ export default async function NewGenerationPage({ searchParams }: { searchParams
       <Link href="/app/generations" className="mb-3 inline-flex items-center gap-1 text-sm text-ink-muted hover:text-ink">
         <ArrowLeft className="h-3.5 w-3.5" /> All copy
       </Link>
-      <PageHeader title="New copy" description={initial ? "Everything from the previous piece is filled in. Change what you want, then write it." : "Pick the offer and the format, say what the piece has to do, and the engine does the rest in order: offer, argument, draft, reviews."} />
+      <PageHeader title="New copy" description={initial ? "Everything from the previous piece is filled in. Change what you want, then write it." : "Pick the offer and the format, then write it. Everything else is optional and has a default."} />
       <NewGenerationWizard offers={offers} voiceProfiles={voiceProfiles} initialOfferId={initial?.offer_id ?? params.offer ?? null} initialFormat={initial?.format ?? params.format ?? null} initial={initial} />
     </>
   );

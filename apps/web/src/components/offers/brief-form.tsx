@@ -2,26 +2,84 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Loader2, Plus, Save, Trash2 } from "lucide-react";
+import Link from "next/link";
+import { Loader2, PenSquare, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import type { OfferBrief } from "@engine/schemas/mod.ts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { saveBrief } from "@/lib/actions/offers";
+import { reextractOffer, saveBrief } from "@/lib/actions/offers";
 import { PRICE_PLANS } from "./constants";
 import { Field, TextInput, TextArea, LinesArea, SectionCard, ReadOnlyNote } from "./fields";
 import { linesToArray } from "./normalize";
 
 const NONE = "__none__";
 
-export function BriefForm({ offerId, name: initialName, brief: initial, editable, empty }: { offerId: string; name: string; brief: OfferBrief; editable: boolean; empty: boolean }) {
+/** Unsaved typing is kept in this browser per offer, so a reload, a crash or an app update never loses it. */
+const draftKey = (offerId: string) => `brief-draft:${offerId}`;
+const DRAFT_TTL_MS = 24 * 60 * 60_000;
+function readDraft(offerId: string): { name: string; b: OfferBrief } | null {
+  try {
+    const raw = window.localStorage.getItem(draftKey(offerId));
+    if (!raw) return null;
+    const d = JSON.parse(raw) as { name: string; b: OfferBrief; at?: number };
+    // a day-old draft would cover a brief built since; it is dropped
+    if (!d.at || Date.now() - d.at > DRAFT_TTL_MS) {
+      window.localStorage.removeItem(draftKey(offerId));
+      return null;
+    }
+    return { name: d.name, b: d.b };
+  } catch {
+    return null;
+  }
+}
+function writeDraft(offerId: string, draft: { name: string; b: OfferBrief } | null) {
+  try {
+    if (draft) window.localStorage.setItem(draftKey(offerId), JSON.stringify({ ...draft, at: Date.now() }));
+    else window.localStorage.removeItem(draftKey(offerId));
+  } catch {
+    // storage off (private window): the form still works, only the safety copy is lost
+  }
+}
+
+export function BriefForm({ offerId, name: initialName, brief: initial, editable, empty, extracting = false, hasSources = false }: { offerId: string; name: string; brief: OfferBrief; editable: boolean; empty: boolean; extracting?: boolean; hasSources?: boolean }) {
   const router = useRouter();
   const [name, setName] = useState(initialName);
   const [b, setB] = useState<OfferBrief>(initial);
   const [dirty, setDirty] = useState(false);
   const [pending, start] = useTransition();
+  const [byHand, setByHand] = useState(false);
+  const [building, startBuild] = useTransition();
   const ro = !editable;
+
+  // typing left unsaved by a reload or a crash comes back
+  useEffect(() => {
+    const draft = readDraft(offerId);
+    if (!draft || !editable) return;
+    setName(draft.name);
+    setB(draft.b);
+    setDirty(true);
+    setByHand(true);
+    toast.info("Your unsaved brief was restored. Save it to keep it.", {
+      duration: 10_000,
+      action: {
+        label: "Discard",
+        onClick: () => {
+          writeDraft(offerId, null);
+          setName(initialName);
+          setB(initial);
+          setDirty(false);
+          setByHand(false);
+        },
+      },
+    });
+    // restore once per page load; the stored brief changing later is handled by the sync above
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offerId, editable]);
+  useEffect(() => {
+    if (dirty) writeDraft(offerId, { name, b });
+  }, [dirty, offerId, name, b]);
   // the page refreshes underneath when the offer changes (a status, a source): the stored brief replaces the form only while nothing typed is unsaved
   const stored = JSON.stringify({ initialName, initial });
   const lastStored = useRef(stored);
@@ -52,20 +110,73 @@ export function BriefForm({ offerId, name: initialName, brief: initial, editable
       guarantee: { ...b.guarantee, text: b.guarantee.text?.trim() ? b.guarantee.text : null, type: b.guarantee.type?.trim() ? b.guarantee.type : null },
     };
     start(async () => {
-      const r = await saveBrief(offerId, { name, brief: clean });
-      if (!r.ok) toast.error(r.error);
-      else {
-        toast.success("Brief saved.");
-        setDirty(false);
-        router.refresh();
+      try {
+        const r = await saveBrief(offerId, { name, brief: clean });
+        if (!r.ok) toast.error(r.error);
+        else {
+          toast.success("Brief saved.");
+          writeDraft(offerId, null);
+          setDirty(false);
+          router.refresh();
+        }
+      } catch {
+        // an app update between loading the page and saving makes the save fail: the text stays here and in this browser
+        toast.error("Could not save: the app was updated while this page was open. Reload the page; your text comes back, then save.");
       }
     });
+  }
+
+  function build() {
+    startBuild(async () => {
+      try {
+        const r = await reextractOffer(offerId);
+        if (!r.ok) toast.error(r.error);
+        else {
+          toast.success("Building the brief from your sources. It takes a minute or two.");
+          router.refresh();
+        }
+      } catch {
+        toast.error("Could not start: the app was updated while this page was open. Reload the page and try again.");
+      }
+    });
+  }
+
+  // an empty brief is not a form to fill in: it is built from the sources and setup answers
+  if (empty && !byHand && !dirty) {
+    return (
+      <div className="rounded-card border border-line bg-surface p-5 shadow-card sm:p-6">
+        <h2 className="text-base font-semibold text-ink">Brief</h2>
+        {extracting ? (
+          <p className="mt-1 text-sm text-ink-muted">Being built from your sources and answers now. Nothing to type: it fills in here when it is done, and you can start writing in the meantime.</p>
+        ) : hasSources ? (
+          <p className="mt-1 text-sm text-ink-muted">Not built yet. The last attempt to build it from your sources did not finish. Build it again: nothing to type.</p>
+        ) : (
+          <p className="mt-1 text-sm text-ink-muted">Built from your sources and setup answers. Add a source or answer the first setup question, then build it.</p>
+        )}
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          {editable && !extracting && hasSources && (
+            <Button onClick={build} disabled={building} className="rounded-full">
+              {building ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Build the brief
+            </Button>
+          )}
+          <Button asChild variant="outline" className="rounded-full">
+            <Link href={`/app/generations/new?offer=${offerId}`}>
+              <PenSquare className="size-4" /> Write copy
+            </Link>
+          </Button>
+          {editable && (
+            <button type="button" className="text-sm text-ink-muted underline underline-offset-2 hover:text-ink" onClick={() => setByHand(true)}>
+              Type it yourself instead
+            </button>
+          )}
+        </div>
+      </div>
+    );
   }
 
   return (
     <div className="space-y-5">
       <ReadOnlyNote show={ro} />
-      {empty && <p className="rounded-md bg-warn-soft px-3 py-2 text-sm text-warn">The brief is empty. Extraction fills it from the sources; you can also type it in by hand and save.</p>}
 
       <SectionCard
         title="Product"
