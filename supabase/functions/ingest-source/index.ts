@@ -2,6 +2,13 @@
  * ingest-source: turns an offer source (url | file | text) into extracted_text.
  *   POST { source_id, run_extraction?: boolean }
  *   → { source_id, offer_id, extraction_status: "done" | "failed", chars, title, error?, extraction_started? } (202 when intake was started in the background)
+ * With run_extraction, a source that could not be read still starts the brief build when the offer has something to
+ * build from (another source that was read, or the product sentence in the setup answers); with nothing, the offer
+ * leaves 'extracting' with the reason recorded in brief.unknowns, whatever its other sources are marked as (no other
+ * read would settle it). One call starts at most one build, and only with run_extraction: a caller that reads every
+ * source without it and then calls extract-offer once gets one build too. Without run_extraction a read never takes
+ * an offer off 'extracting' while its brief is being built: a failed read takes off only a mark that was already
+ * dead when the read began and that nothing has written since.
  * The caller must be an editor of the source's workspace (checked under RLS before the service client is used).
  * URL fetches are guarded: http(s) only, public hosts only (literal and resolved; an unresolvable host is refused),
  * ≤ 3 redirects each re-checked, 10s timeout, 5 MB cap. File sources are downloaded only from the source's own
@@ -12,7 +19,9 @@ import { z } from "zod";
 import { extractText } from "unpdf";
 import mammoth from "mammoth";
 import { HttpError, json, requireUser, serviceClient } from "shared/supabase.ts";
-import { assertEditor, background, errorMessage, normalizeWhitespace, parseBody, runIntake, serve } from "shared/http.ts";
+import { assertEditor, background, clearMarkIfUnchanged, errorMessage, leaveExtracting, normalizeWhitespace, parseBody, runIntake, serve, touchBuildMark } from "shared/http.ts";
+import { afterFailedSource, briefBeingBuilt, NO_SOURCE_HINT } from "shared/brief_build.ts";
+import { parseSetup } from "engine/schemas/brief.ts";
 import { discoverKeyPages } from "shared/discover.ts";
 import { htmlToText, looksLikeHtml, titleOf } from "shared/html_text.ts";
 
@@ -36,7 +45,19 @@ serve(async (req) => {
   await assertEditor(client, src.workspace_id);
 
   const db = serviceClient();
+  // the offer as it stands before this read writes anything: whether its brief is being built right now decides
+  // what a failed read may do to its status (see the failure path)
+  const { data: before } = await db.from("offers").select("status, updated_at").eq("id", src.offer_id).maybeSingle();
+  const readStartedAt = Date.now();
+  const mark = { status: before?.status ?? "", updatedAt: before?.updated_at ?? null };
   await db.from("offer_sources").update({ extraction_status: "processing", error: null }).eq("id", src.id);
+  // a read is activity on the offer: while it is marked extracting each read writes it (updated_at only), so a run
+  // waiting on the brief can tell a submission still being read from one whose reads died (brief_build.ts). A mark
+  // nobody has written for longer than a submission leaves it is not written again: it belongs to something that died.
+  // markSeenAt is the mark as this read last saw it (the time of its last write, null when the offer was not marked):
+  // a failed read takes a dead mark off only while that still holds, so a build that starts during the read keeps it
+  let markSeenAt = mark.status === "extracting" ? mark.updatedAt : null;
+  if (briefBeingBuilt(mark, 1, readStartedAt)) markSeenAt = await touchBuildMark(db, src.offer_id);
 
   let text = "";
   let title: string | null = src.title;
@@ -77,10 +98,37 @@ serve(async (req) => {
   } catch (e) {
     const msg = errorMessage(e).slice(0, 1000);
     await db.from("offer_sources").update({ extraction_status: "failed", error: msg }).eq("id", src.id);
-    // nothing else is being read: the offer is not extracting, whatever set it so (a read that fails left it there for good)
-    const { data: others } = await db.from("offer_sources").select("id").eq("offer_id", src.offer_id).in("extraction_status", ["pending", "processing"]).limit(1);
-    if (!others?.length) await db.from("offers").update({ status: "draft" }).eq("id", src.offer_id).eq("status", "extracting");
-    return json({ source_id: src.id, offer_id: src.offer_id, extraction_status: "failed", chars: 0, title, error: msg });
+    const failed = { source_id: src.id, offer_id: src.offer_id, extraction_status: "failed", chars: 0, title, error: msg };
+    // What the offer still has decides what happens next (afterFailedSource): with the brief asked for and something
+    // to build it from, the build starts without this source; with nothing to build from, the offer leaves
+    // 'extracting' with the reason recorded; with no build asked for, an offer nothing is working on any more stops
+    // being 'extracting' (whatever left it there died), while one whose brief is being built is left to its build.
+    const [{ data: others }, { data: offer }] = await Promise.all([
+      db.from("offer_sources").select("extraction_status").eq("offer_id", src.offer_id).neq("id", src.id),
+      db.from("offers").select("status, setup").eq("id", src.offer_id).maybeSingle(),
+    ]);
+    const count = (...statuses: string[]) => (others ?? []).filter((o) => statuses.includes(o.extraction_status)).length;
+    const next = afterFailedSource({
+      runExtraction: body.run_extraction,
+      otherDone: count("done"),
+      otherBusy: count("pending", "processing"),
+      hasProductSentence: !!parseSetup(offer?.setup).product_sentence?.trim(),
+      buildRunning: briefBeingBuilt(mark, 0, readStartedAt),
+    });
+    if (next === "build") {
+      background(runIntake(db, src.offer_id).catch((err) => console.error("intake failed", errorMessage(err).slice(0, 500))));
+      return json({ ...failed, extraction_started: true }, 202);
+    }
+    if (next === "leave") {
+      // only an offer that is waiting on this read has a status to leave; the reader's own reason stays on the source's row
+      if (offer?.status === "extracting") {
+        await leaveExtracting(db, src.offer_id, null, new Error("the source could not be read and no other source has been read"), NO_SOURCE_HINT);
+      }
+    } else if (next === "reset") {
+      // only the mark this read saw when it began: one that appeared or was written since belongs to whatever wrote it
+      await clearMarkIfUnchanged(db, src.offer_id, markSeenAt);
+    }
+    return json(failed);
   }
 
   const out: Record<string, unknown> = { source_id: src.id, offer_id: src.offer_id, extraction_status: "done", chars: text.length, title };

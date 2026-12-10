@@ -10,11 +10,28 @@
  * Resumable steps: a step may checkpoint with ctx.savePartial and return `continueLater` when its time budget is
  * spent; the attempt is marked 'continued', the same step is enqueued again and the next attempt receives the
  * checkpoint as ctx.partial. Interrupted and failed attempts that saved a checkpoint resume the same way.
+ * The brief comes first: a step that reads the offer waits while its brief is being built, starts the build itself
+ * when sources were read and no build ever finished (twice at most per start of the run, each recorded as a
+ * 'brief_build' row of the run), and stops the run with the reason when the brief still cannot be built. None of
+ * that spends an attempt of the step (shared/brief_build.ts holds the decision).
  */
 import { z } from "zod";
 import { type Db, serviceClient } from "shared/supabase.ts";
-import { background, errorMessage, recordUsageSafe, runIntake, stepTimeBudgetMs, sumLlmCalls, secretMatches } from "shared/http.ts";
+import { background, claimOfferForBuild, errorMessage, recordUsageSafe, releaseDeadBuild, runIntake, stepTimeBudgetMs, sumLlmCalls, secretMatches } from "shared/http.ts";
 import type { Database, Json } from "shared/database.types.ts";
+import {
+  BRIEF_BUILD_STEP,
+  DEAD_BUILD_REASON,
+  briefBuildFailedMessage,
+  briefGate,
+  type BriefGateFacts,
+  buildingBriefMessage,
+  buildMarkers,
+  recordedBuildError,
+  STALE_EXTRACTING_MS,
+  WAITING_FOR_BRIEF_MESSAGE,
+  WAITING_FOR_SOURCES_MESSAGE,
+} from "shared/brief_build.ts";
 import { MAX_GENERATION_COST_USD, MAX_STEP_ATTEMPTS, STEP_NAMES, type StepName } from "engine/config.ts";
 import { inFinalPass, nextSteps, passBoundary, reviewsStalled, STEP_PREDECESSORS, type PipelineState } from "engine/pipeline.ts";
 import { getFormat } from "engine/formats/index.ts";
@@ -205,13 +222,47 @@ async function runMessage(body: Body): Promise<void> {
     return;
   }
 
-  // a step that reads the offer waits while its brief and ledger are being built (a run started right after the
-  // offer, or after Write copy started the build): the wait spends no attempt
-  if (WAITS_FOR_BRIEF.has(step) && (await briefBuilding(db, gen.offer_id))) {
-    await db.from("generations").update({ progress_message: "Waiting for the offer's brief and facts to finish building." }).eq("id", generationId);
-    await enqueue(db, generationId, step, BRIEF_WAIT_SECONDS);
-    await ack(db, msgId);
-    return;
+  // a step that reads the offer looks at its brief first (briefGate). It waits while the brief and ledger are being
+  // built (a run started right after the offer, or after Write copy started the build), and while sources that were
+  // just added are being read. When sources were read and no build ever finished, it starts the build itself and
+  // waits for it, a bounded number of times per start of the run; after that the run stops with the reason. A wait
+  // writes no step row, so it spends no attempt.
+  if (WAITS_FOR_BRIEF.has(step)) {
+    const facts = await briefGateFacts(db, gen, history);
+    const decision = facts ? briefGate(facts.gate) : "run";
+    if (facts && decision === "fail") {
+      // an offer still marked as being built here is one whose last build died where it stood (the gate found
+      // nothing writing it): it is freed with that reason, so its page offers the build again
+      const died = facts.gate.offer?.status === "extracting";
+      if (died) await releaseDeadBuild(db, gen.offer_id);
+      const { data: o } = died ? { data: null } : await db.from("offers").select("brief").eq("id", gen.offer_id).maybeSingle();
+      const recorded = died ? DEAD_BUILD_REASON : recordedBuildError(o?.brief) ?? facts.markers.lastError;
+      console.error(`${tag} the offer's brief was not built after ${facts.markers.started} builds; recorded reason: ${recorded ?? "none"}`);
+      await failGeneration(db, { tag, gen, step, msgId }, briefBuildFailedMessage(recorded, facts.markers.started), "The offer's brief could not be built");
+      return;
+    }
+    if (facts && (decision === "wait" || decision === "settle" || decision === "build")) {
+      // whether this delivery starts the build or something else got there first, the step waits for it. A build
+      // that cannot be started at all (the claim or its row could not be written) leaves the step to run as it
+      // would have without this check, under the attempt cap.
+      let started = false;
+      let waits = true;
+      if (decision === "build") {
+        try {
+          started = await startBriefBuild(db, { tag, gen, attempt: facts.markers.nextAttempt, priorStatus: facts.gate.offer?.status ?? "draft" });
+        } catch (e) {
+          console.error(`${tag} could not start the offer's brief build; running the step without it: ${errorMessage(e).slice(0, 500)}`);
+          waits = false;
+        }
+      }
+      if (waits) {
+        const message = started ? buildingBriefMessage(facts.markers.started) : decision === "settle" ? WAITING_FOR_SOURCES_MESSAGE : WAITING_FOR_BRIEF_MESSAGE;
+        await db.from("generations").update({ progress_message: message }).eq("id", generationId);
+        await enqueue(db, generationId, step, BRIEF_WAIT_SECONDS);
+        await ack(db, msgId);
+        return;
+      }
+    }
   }
 
   // 3. running row + generation status
@@ -420,21 +471,92 @@ function resumePartial(thisPass: StepRowLite[]): unknown | null {
   return null;
 }
 
-/** An offer marked "extracting" this long after its last write, with no source still being read, is not being built. */
-export const STALE_EXTRACTING_MS = 4 * 60_000;
-
 /** The steps that read the offer's brief or ledger, and how long one waits before looking again. */
 const WAITS_FOR_BRIEF = new Set<string>(["research", "offer", "argument", "draft"]);
 const BRIEF_WAIT_SECONDS = 20;
 
-/** The offer's brief is being built right now: marked extracting, and either a source is still being read or the build wrote recently. */
-export async function briefBuilding(db: Db, offerId: string): Promise<boolean> {
-  const [{ data: offer }, { data: busy }] = await Promise.all([
-    db.from("offers").select("status, updated_at").eq("id", offerId).maybeSingle(),
-    db.from("offer_sources").select("id").eq("offer_id", offerId).in("extraction_status", ["pending", "processing"]).limit(1),
+/**
+ * What briefGate decides from, read fresh on every delivery: the offer, its sources by status, whether a build ever
+ * finished (the config row), and the builds this run has started (its brief_build rows). Null when a read failed:
+ * the step then runs as it would have, and reports what it finds.
+ */
+async function briefGateFacts(db: Db, gen: GenerationRow, history: StepRowLite[]): Promise<{ gate: BriefGateFacts; markers: ReturnType<typeof buildMarkers> } | null> {
+  const [offerRes, sourcesRes, configRes] = await Promise.all([
+    db.from("offers").select("status, updated_at, setup").eq("id", gen.offer_id).maybeSingle(),
+    db.from("offer_sources").select("extraction_status, created_at").eq("offer_id", gen.offer_id),
+    db.from("offer_config").select("offer_id").eq("offer_id", gen.offer_id).maybeSingle(),
   ]);
-  if (!offer || offer.status !== "extracting") return false;
-  return !!busy?.length || Date.now() - Date.parse(offer.updated_at) <= STALE_EXTRACTING_MS;
+  const failed = offerRes.error ?? sourcesRes.error ?? configRes.error;
+  if (failed) {
+    console.error(`brief gate: could not read the offer's state: ${failed.message}`);
+    return null;
+  }
+  const offer = offerRes.data;
+  const setup = asRecord(offer?.setup);
+  const sources = sourcesRes.data ?? [];
+  const count = (...statuses: string[]) => sources.filter((r) => statuses.includes(r.extraction_status)).length;
+  const newestSourceAt = sources.reduce<string | null>((m, r) => later(m, r.created_at), null);
+  const markers = buildMarkers(history, gen.requeued_at ?? null);
+  return {
+    gate: {
+      offer: offer ? { status: offer.status, updatedAt: offer.updated_at, video: !!setup?.video } : null,
+      busySources: count("pending", "processing"),
+      doneSources: count("done"),
+      newestSourceAt,
+      hasConfig: !!configRes.data,
+      buildsStarted: markers.started,
+      now: Date.now(),
+    },
+    markers,
+  };
+}
+
+/**
+ * Starts the offer's brief build for a waiting run: claims the offer, records the build as a 'brief_build' row of
+ * the run (what the run's allowance counts, and where the build's outcome is kept), then runs intake in the
+ * background the way extract-offer does. False when the claim went to another delivery, another run or the offer
+ * page, or the offer changed since this delivery looked at it: the caller waits either way and looks again. Throws,
+ * with the claim given back, when the row cannot be written, so a build is never started that the allowance does
+ * not count; the caller then runs the step as it would have.
+ */
+async function startBriefBuild(db: Db, a: { tag: string; gen: GenerationRow; attempt: number; priorStatus: string }): Promise<boolean> {
+  const offerId = a.gen.offer_id;
+  // claimed only while the offer is still as this delivery saw it, so the status put back below is the one it had
+  if (!(await claimOfferForBuild(db, offerId, a.priorStatus))) return false;
+  const startedMs = Date.now();
+  const { data: row, error } = await db
+    .from("generation_steps")
+    .insert({ generation_id: a.gen.id, workspace_id: a.gen.workspace_id, step: BRIEF_BUILD_STEP, attempt: a.attempt, status: "running", started_at: new Date(startedMs).toISOString() })
+    .select("id")
+    .single();
+  if (error || !row) {
+    const back = a.priorStatus === "extracting" ? "draft" : a.priorStatus;
+    await db.from("offers").update({ status: back }).eq("id", offerId).eq("status", "extracting");
+    // the row's number was taken since this delivery read the run's rows (another delivery started a build that has
+    // already ended): nothing is started here, and the next look counts that build
+    if (error?.code === "23505") return false;
+    throw new Error(`${a.tag} brief build row insert failed: ${error?.message}`);
+  }
+  running.set(row.id, db);
+  const finish = async (patch: Database["public"]["Tables"]["generation_steps"]["Update"]) => {
+    running.delete(row.id);
+    const { error: upErr } = await db.from("generation_steps").update({ ...patch, duration_ms: Date.now() - startedMs, finished_at: new Date().toISOString() }).eq("id", row.id);
+    if (upErr) console.error(`${a.tag} brief build row update failed`, upErr.message);
+  };
+  background(
+    runIntake(db, offerId)
+      .then(
+        (r) => finish({ status: "completed", model: r.model, output: { offer_status: r.status, claims: r.claims, questions: r.questions.length } as unknown as Json }),
+        (e) => {
+          // runIntake has moved the offer off 'extracting' and recorded the reason on it; the row keeps the detail
+          console.error(`${a.tag} brief build ${a.attempt} failed: ${errorMessage(e).slice(0, 500)}`);
+          return finish({ status: "failed", error: errorMessage(e).slice(0, 2000) });
+        },
+      )
+      .catch((e) => console.error(`${a.tag} brief build bookkeeping failed`, e)),
+  );
+  console.log(`${a.tag} started the offer's brief build (${BRIEF_BUILD_STEP} ${a.attempt})`);
+  return true;
 }
 
 // ---------- failure ----------
@@ -513,11 +635,11 @@ export function plainReason(e: unknown): string {
 }
 
 /** Marks the generation failed with a message the user can act on and archives the queue message. */
-async function failGeneration(db: Db, a: { tag: string; gen: GenerationRow; step: StepName; msgId: number }, message: string): Promise<void> {
+async function failGeneration(db: Db, a: { tag: string; gen: GenerationRow; step: StepName; msgId: number }, message: string, progress?: string): Promise<void> {
   console.error(`${a.tag} generation failed: ${message}`);
   await db
     .from("generations")
-    .update({ status: "failed", current_step: a.step, error: message.slice(0, 2000), progress_message: `${label(a.step)} failed` })
+    .update({ status: "failed", current_step: a.step, error: message.slice(0, 2000), progress_message: progress ?? `${label(a.step)} failed` })
     .eq("id", a.gen.id);
   await archive(db, a.msgId);
 }

@@ -8,6 +8,7 @@
 import { z } from "zod";
 import { HttpError, json, requireUser, serviceClient } from "shared/supabase.ts";
 import { assertEditor, background, leaveExtracting, parseBody, runIntake, serve } from "shared/http.ts";
+import { NO_SOURCE_HINT } from "shared/brief_build.ts";
 
 const Body = z.object({ offer_id: z.uuid() });
 
@@ -26,7 +27,7 @@ serve(async (req) => {
   const hasBrief = !!offer.brief && typeof offer.brief === "object" && Object.keys(offer.brief as object).length > 0;
   if (!count && !hasBrief) {
     const err = new HttpError(422, "add at least one ingested source (or a typed description) before extracting");
-    await leaveExtracting(db, offer_id, null, err);
+    await leaveExtracting(db, offer_id, null, err, NO_SOURCE_HINT);
     throw err;
   }
 

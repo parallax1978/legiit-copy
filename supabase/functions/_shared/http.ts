@@ -12,6 +12,7 @@ import { getFormat } from "./engine/formats/index.ts";
 import { FormatId } from "./engine/schemas/common.ts";
 import { type ClaimRowInput, IntakeOutput, OfferBrief } from "./engine/schemas/brief.ts";
 import { Dossier } from "./engine/schemas/research.ts";
+import { BUILD_HEARTBEAT_MS, DEAD_BUILD_REASON, extractionErrorEntry, REBUILD_HINT, STALE_EXTRACTING_MS, withExtractionError } from "./brief_build.ts";
 
 // ---------- HTTP plumbing ----------
 
@@ -315,10 +316,21 @@ export interface IntakeRunResult {
  * Runs STEPS.intake for an offer and persists its output: offers.brief and summary columns, the system
  * claims (replacing earlier system claims the user has not ruled on), offer_config, open questions, status.
  * The offer never stays in status 'extracting': on failure it goes to 'needs_review' with the error recorded in
- * brief.unknowns when a brief was produced, else back to 'draft'.
+ * brief.unknowns when a brief was produced, else back to 'draft'. While the build runs the offer is written every
+ * minute, so a run waiting on the brief can tell a build that is running from one whose worker died (brief_build.ts).
  */
 export async function runIntake(db: Db, offerId: string): Promise<IntakeRunResult> {
   await db.from("offers").update({ status: "extracting" }).eq("id", offerId);
+  // the model calls run for minutes between this build's own writes; the write below changes nothing but updated_at,
+  // and only while the offer is still marked extracting
+  const beat = setInterval(() => {
+    db.from("offers").update({ status: "extracting" }).eq("id", offerId).eq("status", "extracting").then(
+      ({ error }) => {
+        if (error) console.error(`offer ${offerId}: build heartbeat failed`, error.message);
+      },
+      (err: unknown) => console.error(`offer ${offerId}: build heartbeat threw`, err),
+    );
+  }, BUILD_HEARTBEAT_MS);
   let output: IntakeOutput | null = null;
   try {
     const { ctx, offer, generationId } = await loadOfferContext(db, offerId, "intake");
@@ -328,28 +340,105 @@ export async function runIntake(db: Db, offerId: string): Promise<IntakeRunResul
     output = parsed.data;
     return await persistIntake(db, offer, generationId, output);
   } catch (e) {
+    clearInterval(beat);
     await leaveExtracting(db, offerId, output, e);
     throw e;
+  } finally {
+    clearInterval(beat);
   }
 }
 
-/** Moves an offer off 'extracting' after a failure. Exported so callers that fail before runIntake can do the same. */
-export async function leaveExtracting(db: Db, offerId: string, output: IntakeOutput | null, e: unknown): Promise<void> {
+/**
+ * Moves an offer off 'extracting' after a failure and records why in brief.unknowns. Exported so callers that fail
+ * before runIntake can do the same. `hint` follows the reason when nothing was produced: what the user can do next.
+ */
+export async function leaveExtracting(db: Db, offerId: string, output: IntakeOutput | null, e: unknown, hint: string = REBUILD_HINT): Promise<void> {
   try {
     const msg = errorMessage(e).slice(0, 500);
     if (output) {
-      const brief = { ...output.brief, unknowns: [...output.brief.unknowns, `Extraction error: ${msg}`] };
+      const brief = { ...output.brief, unknowns: [...output.brief.unknowns, extractionErrorEntry(msg)] };
       await db.from("offers").update({ status: "needs_review", brief: brief as unknown as JsonValue }).eq("id", offerId);
     } else {
       // nothing came back: the brief stays as it was, and the reason shows on the offer page instead of an empty form
       const { data: offer } = await db.from("offers").select("brief").eq("id", offerId).maybeSingle();
-      const prior = offer?.brief && typeof offer.brief === "object" && !Array.isArray(offer.brief) ? (offer.brief as Record<string, JsonValue>) : {};
-      const unknowns = Array.isArray(prior.unknowns) ? prior.unknowns.filter((u) => typeof u === "string" && !u.startsWith("Extraction error:")) : [];
-      const brief = { ...prior, unknowns: [...unknowns, `Extraction error: ${msg}. Use Build the brief or Re-run extraction to try again.`] };
+      const brief = withExtractionError(offer?.brief, extractionErrorEntry(msg, hint));
       await db.from("offers").update({ status: "draft", brief: brief as unknown as JsonValue }).eq("id", offerId);
     }
   } catch (err) {
     console.error(`offer ${offerId}: could not leave 'extracting'`, err);
+  }
+}
+
+/**
+ * Writes an offer that is marked 'extracting' (its updated_at only), so the mark counts as fresh, and returns the
+ * time that write left on it: what clearMarkIfUnchanged compares against. Null when the offer no longer had the
+ * mark, or the write failed.
+ */
+export async function touchBuildMark(db: Db, offerId: string): Promise<string | null> {
+  const { data, error } = await db.from("offers").update({ status: "extracting" }).eq("id", offerId).eq("status", "extracting").select("updated_at");
+  if (error) {
+    console.error(`offer ${offerId}: could not write the build mark`, error.message);
+    return null;
+  }
+  return data?.[0]?.updated_at ?? null;
+}
+
+/**
+ * Takes the 'extracting' mark off an offer (back to 'draft') only while the offer is as the caller last saw it:
+ * still marked, and not written since `seenAt` (its updated_at then). Whatever wrote the offer in the meantime (a
+ * build that started, a build's heartbeat, another read) owns the mark now, and it stays. One conditional write.
+ * True when the mark was taken off; false, with nothing written, when `seenAt` is null (the caller saw no mark).
+ */
+export async function clearMarkIfUnchanged(db: Db, offerId: string, seenAt: string | null): Promise<boolean> {
+  if (!seenAt) return false;
+  const { data, error } = await db.from("offers").update({ status: "draft" }).eq("id", offerId).eq("status", "extracting").eq("updated_at", seenAt).select("id");
+  if (error) {
+    console.error(`offer ${offerId}: could not take the build mark off`, error.message);
+    return false;
+  }
+  return !!data?.length;
+}
+
+/** The statuses an offer can be claimed from for a brief build: at rest, or 'extracting' with the mark gone stale. */
+const CLAIMABLE_FROM = ["draft", "needs_review", "ready", "extracting"];
+
+/**
+ * Claims an offer for a brief build in one conditional write. `from` is the status the caller saw: the offer is
+ * claimed only while it still has it (an offer at rest), or, for 'extracting', only when a build that died left it
+ * there (nothing has written it for STALE_EXTRACTING_MS). The write marks the offer as being built, so of any number
+ * of deliveries and runs asking at once, one gets it, and an offer that changed since the caller looked is never
+ * taken. False when it was not claimed; throws when the write itself fails.
+ */
+export async function claimOfferForBuild(db: Db, offerId: string, from: string, now: number = Date.now()): Promise<boolean> {
+  if (!CLAIMABLE_FROM.includes(from)) return false;
+  const claim = db.from("offers").update({ status: "extracting" }).eq("id", offerId).eq("status", from);
+  const { data, error } = await (from === "extracting" ? claim.lt("updated_at", new Date(now - STALE_EXTRACTING_MS).toISOString()) : claim).select("id");
+  if (error) throw new Error(`offer claim failed: ${error.message}`);
+  return !!data?.length;
+}
+
+/**
+ * Frees an offer whose brief build died where it stood: still 'extracting', with nothing written for
+ * STALE_EXTRACTING_MS. The offer goes back to 'draft' with the reason in brief.unknowns, as leaveExtracting records
+ * one, so its page offers the build again instead of waiting on a build that is gone. One conditional write: a
+ * build that is running writes its offer every minute and is never touched. True when the offer was freed.
+ */
+export async function releaseDeadBuild(db: Db, offerId: string, now: number = Date.now()): Promise<boolean> {
+  try {
+    const { data: offer } = await db.from("offers").select("brief").eq("id", offerId).maybeSingle();
+    const brief = withExtractionError(offer?.brief, extractionErrorEntry(DEAD_BUILD_REASON, REBUILD_HINT));
+    const { data, error } = await db
+      .from("offers")
+      .update({ status: "draft", brief: brief as unknown as JsonValue })
+      .eq("id", offerId)
+      .eq("status", "extracting")
+      .lt("updated_at", new Date(now - STALE_EXTRACTING_MS).toISOString())
+      .select("id");
+    if (error) throw new Error(error.message);
+    return !!data?.length;
+  } catch (err) {
+    console.error(`offer ${offerId}: could not free a build that died`, errorMessage(err));
+    return false;
   }
 }
 

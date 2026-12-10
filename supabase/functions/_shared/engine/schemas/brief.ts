@@ -34,7 +34,7 @@ export function setupHasAnswers(s: OfferSetup): boolean {
 }
 
 export const OfferBrief = z.object({
-  product_name: z.string(),
+  product_name: z.string().describe("the name buyers see; with no name on file, the plain thing sold in two to five words; the app's label for the offer only when that label is the name buyers see"),
   one_line: z.string().describe("what it is, for whom, in one sentence, no adjectives"),
   deliverables: z.array(z.string()),
   price: Price,

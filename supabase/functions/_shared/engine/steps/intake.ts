@@ -3,12 +3,13 @@
  * offer's extracted sources. Two model calls writing prompt-described JSON (the schema is too large for native
  * structured outputs): the brief, config and questions first, then the ledger with the whole output budget to
  * itself (at one rung less thinking: it is reading, and thinking shares max_tokens with the rows). Either call
- * is retried once with less when it runs past the budget. The runner writes the brief, claims, config and
- * questions from the effects.
+ * is retried once with less when it runs past the budget, and rerun with its problems named when its answer does
+ * not fit the shape: once always, a second time when the time budget has room. The runner writes the brief,
+ * claims, config and questions from the effects.
  */
 import { lowerEffort, MAX_TOKENS_PER_CALL, STEP_DEFAULTS } from "../config.ts";
 import { callModel, InvalidOutputError, TruncatedError } from "../llm.ts";
-import intakePrompt, { shapeRetryNote, type IntakeSource } from "../prompts/intake.v23.ts";
+import intakePrompt, { type IntakePhase, type IntakeSource, shapeRetryNote } from "../prompts/intake.v24.ts";
 import { resolvePrompt } from "../prompts/types.ts";
 import { type ClaimRowInput, IntakeBriefOutput, IntakeLedgerOutput, IntakeOutput, type Provenance } from "../schemas/brief.ts";
 import { remainingBudgetMs } from "./budget.ts";
@@ -28,6 +29,17 @@ export const INTAKE_RETRY_ROW_CAP = 50;
 export const INTAKE_QUOTE_WORDS = 30;
 export const INTAKE_RETRY_QUOTE_WORDS = 20;
 
+/**
+ * What the budget must still hold before a call is rerun a second time for its shape. The brief's rerun has the
+ * ledger call still to come after it; the ledger's has nothing after it but the write.
+ */
+export const SECOND_SHAPE_RETRY_MIN_MS: Record<IntakePhase, number> = { brief: 150_000, ledger: 75_000 };
+
+/** A second rerun for shape starts only when the invocation has the time for it and for what follows it. */
+export function roomForSecondShapeRetry(ctx: Pick<StepContext, "timeBudgetMs" | "startedAt">, phase: IntakePhase, now: number = Date.now()): boolean {
+  return remainingBudgetMs(ctx, now) >= SECOND_SHAPE_RETRY_MIN_MS[phase];
+}
+
 export interface RawSource {
   id: string;
   kind: string;
@@ -40,6 +52,10 @@ export interface RawSource {
  * The kind of source the app can tell from the URL or title alone (docs/04 8.1, where a fact comes from): a shared,
  * sample, example or demo page is the product's output for one run; a terms or privacy page is the terms; a typed
  * source is the user's own words. Null leaves the call to the model, which reads the page for what it is.
+ *
+ * A text source is typed only when it has no url: what the user wrote, the stand-in for the setup answers, the
+ * answers to open questions. The app also stores a page it read in its own browser as text, with the page's url and
+ * title, and that is the site's words, not the user's: it is classed exactly as a fetched page is.
  */
 const SAMPLE_PATH = /\/(?:share|shared|sample|samples|example|examples|demo|demos|preview)(?:[\/?#.-]|$)/i;
 const SAMPLE_TITLE = /\b(?:shared report|sample (?:plan|report|output|run)|example (?:plan|report|output|run)|demo|preview)\b/i;
@@ -47,7 +63,7 @@ const TERMS_PATH = /\/(?:terms|tos|terms-of-service|terms-and-conditions|privacy
 const TERMS_TITLE = /\b(?:terms of (?:service|use)|terms and conditions|privacy policy|legal)\b/i;
 
 export function classifySource(s: Pick<RawSource, "kind" | "url" | "title">): Provenance | null {
-  if (s.kind === "text") return "user";
+  if (s.kind === "text" && !(s.url ?? "").trim()) return "user";
   const title = s.title ?? "";
   let path = "";
   if (s.url) {
@@ -200,15 +216,29 @@ export function makeIntakeStep(deps: Partial<IntakeDeps> = {}): StepFn {
     });
     const n = `${sources.length} source${sources.length === 1 ? "" : "s"}`;
 
+    // A wrong-shape answer is rerun with its problems named: once always, a second time when the budget has room
+    // for it (one malformed field must not cost the whole build). The second rerun names the first rerun's problems.
+    const rerunForShape = async <R>(phase: IntakePhase, what: string, first: InvalidOutputError, run: (retryNote: string, nth: 1 | 2) => Promise<R>): Promise<R> => {
+      await ctx.progress(`The ${what} came back in the wrong shape; writing it again`);
+      try {
+        return await run(shapeRetryNote(first.issues, phase), 1);
+      } catch (e) {
+        if (!(e instanceof InvalidOutputError) || !roomForSecondShapeRetry(ctx, phase)) throw e;
+        await ctx.progress(`The ${what} came back in the wrong shape a second time; writing it once more`);
+        return await run(shapeRetryNote(e.issues, phase), 2);
+      }
+    };
+    const shapePurpose = (stem: string, nth: 0 | 1 | 2) => (nth === 2 ? `${stem}.retry_shape_2` : `${stem}.retry_shape`);
+
     // Call 1: brief, config, questions.
-    const runBrief = (retry: boolean, retryNote: string | null = null) =>
+    const runBrief = (retry: boolean, retryNote: string | null = null, nth: 0 | 1 | 2 = 0) =>
       call({
         ...base,
         effort: retry ? lowerEffort(effort) : effort,
         timeoutMs: remainingBudgetMs(ctx),
         user: intakePrompt.user(ctx, { phase: "brief", sources, truncatedCount, retryNote }),
         schema: IntakeBriefOutput,
-        log: log(retryNote ? "intake.brief_config_questions.retry_shape" : retry ? "intake.brief_config_questions.retry" : "intake.brief_config_questions"),
+        log: log(retryNote ? shapePurpose("intake.brief_config_questions", nth) : retry ? "intake.brief_config_questions.retry" : "intake.brief_config_questions"),
       });
     await ctx.progress(`Building the brief from ${n}`);
     let briefRes;
@@ -216,9 +246,7 @@ export function makeIntakeStep(deps: Partial<IntakeDeps> = {}): StepFn {
       briefRes = await runBrief(false);
     } catch (e) {
       if (e instanceof InvalidOutputError) {
-        // one malformed field must not cost the whole brief: rerun once with the fields named
-        await ctx.progress("The brief came back in the wrong shape; writing it again");
-        briefRes = await runBrief(false, shapeRetryNote(e.issues));
+        briefRes = await rerunForShape("brief", "brief", e, (note, nth) => runBrief(false, note, nth));
       } else if (e instanceof TruncatedError) {
         await ctx.progress("The brief ran past the output budget; retrying with less thinking");
         briefRes = await runBrief(true);
@@ -228,7 +256,7 @@ export function makeIntakeStep(deps: Partial<IntakeDeps> = {}): StepFn {
 
     // Call 2: the ledger, with the budget to itself. Reading, not reasoning: one rung less thinking.
     const ledgerEffort = lowerEffort(effort);
-    const runLedger = (retry: boolean, retryNote: string | null = null) =>
+    const runLedger = (retry: boolean, retryNote: string | null = null, nth: 0 | 1 | 2 = 0) =>
       call({
         ...base,
         effort: retry ? lowerEffort(ledgerEffort) : ledgerEffort,
@@ -242,7 +270,7 @@ export function makeIntakeStep(deps: Partial<IntakeDeps> = {}): StepFn {
           retryNote,
         }),
         schema: IntakeLedgerOutput,
-        log: log(retryNote ? "intake.ledger.retry_shape" : retry ? "intake.ledger.retry_compact" : "intake.ledger"),
+        log: log(retryNote ? shapePurpose("intake.ledger", nth) : retry ? "intake.ledger.retry_compact" : "intake.ledger"),
       });
     await ctx.progress(`Building the claims ledger from ${n}`);
     let ledgerRes;
@@ -250,8 +278,7 @@ export function makeIntakeStep(deps: Partial<IntakeDeps> = {}): StepFn {
       ledgerRes = await runLedger(false);
     } catch (e) {
       if (e instanceof InvalidOutputError) {
-        await ctx.progress("The ledger came back in the wrong shape; writing it again");
-        ledgerRes = await runLedger(false, shapeRetryNote(e.issues));
+        ledgerRes = await rerunForShape("ledger", "ledger", e, (note, nth) => runLedger(false, note, nth));
       } else if (e instanceof TruncatedError) {
         await ctx.progress(`The ledger ran past the output budget; retrying with at most ${INTAKE_RETRY_ROW_CAP} rows`);
         ledgerRes = await runLedger(true);
